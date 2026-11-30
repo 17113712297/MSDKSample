@@ -36,8 +36,9 @@ object DroneCommProtocol {
     const val CMD_CAM_ZOOM:      Byte     = 0x25
     // 配件 (Jetson → Android)
     const val CMD_AUX_LIGHT: Byte         = 0x31
-    // 航点 (Android → Jetson，无载荷)
+    // 航点 (Android → Jetson，记录指令携带当前云台 pitch:f32 LE)
     const val CMD_RECORD_WAYPOINT: Byte  = 0x41
+    const val CMD_CRUISE_PITCH_POLICY: Byte = 0x78
     const val CMD_SAVE_WAYPOINTS:  Byte  = 0x42
     const val CMD_CLEAR_WAYPOINTS: Byte  = 0x43
     // 应答 (Android → Jetson)
@@ -165,10 +166,11 @@ object DroneCommProtocol {
 // ★ 航点到位事件 (0x79，Jetson → RC)
 //   机载 waypoint_tracker 的 stop_arrived 经桥接层转成本帧，
 //   遥控器收到后抓一帧图传画面，停录后随视频一起上传。
-//   payload: [stopNumber:u16 LE][wpIndex:u16 LE]
-//   只做单向通知，不需要 ACK；返航途中机载不发该帧，天然不会误触发。
+//   payload: [stopNumber:u16 LE][wpIndex:u16 LE][sequence:u32 LE][hasPitch:u8][pitch:f32 LE]
+//   遥控器抓到视频帧后回传 0x7A(sequence)，返航途中机载不发该帧。
 // ═══════════════════════════════════════════════════════
     const val CMD_WP_ARRIVED: Byte = 0x79
+    const val CMD_WP_ACTION_DONE: Byte = 0x7A
     const val WP_ARRIVED_PAYLOAD_LEN = 4
 
     // ═══════════════════════════════════════════════════════
@@ -365,7 +367,7 @@ object DroneCommProtocol {
 
     /**
      * 解析航点到位事件 (0x79)。
-     * payload: [stopNumber:u16 LE][wpIndex:u16 LE]
+     * payload: [stopNumber:u16 LE][wpIndex:u16 LE]，旧格式；新格式另附 sequence、hasPitch、pitch。
      *
      * stopNumber 是机载航点表里该点的停留编号（从 1 开始，0 表示不是停留点），
      * 机载只在真正需要停留的航点发这一帧，所以收到就该抓图。
@@ -375,8 +377,30 @@ object DroneCommProtocol {
         val stopNumber = (payload[0].toInt() and 0xFF) or ((payload[1].toInt() and 0xFF) shl 8)
         val wpIndex = (payload[2].toInt() and 0xFF) or ((payload[3].toInt() and 0xFF) shl 8)
         if (stopNumber <= 0) return null
-        return WpArrivedPayload(stopNumber = stopNumber, wpIndex = wpIndex)
+        if (payload.size == WP_ARRIVED_PAYLOAD_LEN) return WpArrivedPayload(stopNumber, wpIndex)
+        if (payload.size != 13) return null
+        val bytes = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
+        val sequence = bytes.getInt(4)
+        val target = if (payload[8].toInt() != 0) bytes.getFloat(9) else null
+        if (target != null && !target.isFinite()) return null
+        return WpArrivedPayload(stopNumber, wpIndex, sequence, target)
     }
+
+    fun encodeRecordWaypoint(pitch: Float): ByteArray = encodePayload(
+        CMD_RECORD_WAYPOINT,
+        ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putFloat(pitch).array()
+    )
+
+    fun encodeCruisePitchPolicy(override: Boolean, pitch: Float): ByteArray = encodePayload(
+        CMD_CRUISE_PITCH_POLICY,
+        ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN)
+            .put(if (override) 1 else 0).putFloat(pitch).array()
+    )
+
+    fun encodeWaypointActionDone(sequence: Int): ByteArray = encodePayload(
+        CMD_WP_ACTION_DONE,
+        ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(sequence).array()
+    )
 
     /**
      * 编码带载荷帧 → [0xAA | cmd | payload.len | payload... | XOR]
@@ -494,7 +518,9 @@ object DroneCommProtocol {
     /** 航点到位事件：停留点编号 + 航点索引 */
     data class WpArrivedPayload(
         val stopNumber: Int,
-        val wpIndex: Int
+        val wpIndex: Int,
+        val sequence: Int = 0,
+        val targetPitch: Float? = null
     )
 
     /** 机载状态上报：状态码 + 当前航点索引/总数 */

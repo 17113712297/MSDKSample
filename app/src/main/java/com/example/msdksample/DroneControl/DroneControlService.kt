@@ -67,7 +67,7 @@ class DroneControlService : Service() {
          * 由 MainActivity 注入，收到后抓一帧图传画面。
          */
         @Volatile
-        var onWaypointArrived: ((stopNumber: Int, wpIndex: Int) -> Unit)? = null
+        var onWaypointArrived: ((DroneCommProtocol.WpArrivedPayload) -> Unit)? = null
 
         // ⭐【速度面板协调标志】：VelocityControlPanel 激活时置 true，
         //   用于拦截 CMD_VEL 防止与本端手动速度控制冲突
@@ -386,7 +386,7 @@ class DroneControlService : Service() {
                     if (callback == null) {
                         Log.w(TAG, "onWaypointArrived 未注入，忽略本次抓图")
                     } else {
-                        mainHandler.post { callback(p.stopNumber, p.wpIndex) }
+                        mainHandler.post { callback(p) }
                     }
                 }
             }
@@ -496,6 +496,7 @@ class DroneControlService : Service() {
                         DroneCommProtocol.CMD_CRUISE_SELECT_WP.toInt() and 0xFF,
                         DroneCommProtocol.CMD_CRUISE_SET_SERVER.toInt() and 0xFF,
                         DroneCommProtocol.CMD_CRUISE_SET_GIMBAL_PITCH.toInt() and 0xFF,
+                        DroneCommProtocol.CMD_CRUISE_PITCH_POLICY.toInt() and 0xFF,
                         DroneCommProtocol.CMD_SETTINGS_UPDATE.toInt() and 0xFF,
                         DroneCommProtocol.CMD_SETTINGS_RESTART_HTTP.toInt() and 0xFF -> "mode"
                         else -> null

@@ -359,6 +359,8 @@ class MainActivity : AppCompatActivity() {
             confirmClearMediaFiles()
         }
         modeController = ModeController()
+        waypointCtrl.gimbalIndexProvider = { currentCameraIndex }
+        waypointCtrl.logCallback = { showTransientStatus(it) }
         DroneControlService.modeController = modeController
         setupModeController()
 
@@ -378,7 +380,8 @@ class MainActivity : AppCompatActivity() {
             photoCapturer = WaypointPhotoCapturer(
                 store = photoStore,
                 cameraProvider = { photoCameraController },
-                enabledProvider = { MediaTransferPreferences.isAutoUploadEnabled(this) }
+                enabledProvider = { MediaTransferPreferences.isAutoUploadEnabled(this) },
+                gimbalIndexProvider = { currentCameraIndex }
             ).also { capturer ->
                 capturer.onStatus = { message -> showTransientStatus(message) }
                 capturer.onCaptured = { file ->
@@ -427,8 +430,15 @@ class MainActivity : AppCompatActivity() {
             }
 
             // ★ 机载上报航点到位（0x79）→ 抓一帧图传画面，停录后随视频一起上传
-            DroneControlService.onWaypointArrived = { stopNumber, wpIndex ->
-                photoCapturer?.onWaypointArrived(stopNumber, wpIndex)
+            DroneControlService.onWaypointArrived = { request ->
+                val capturer = photoCapturer
+                if (capturer == null) {
+                    DroneControlService.sendFrame(DroneCommProtocol.encodeWaypointActionDone(request.sequence))
+                } else {
+                    capturer.onWaypointArrived(request) {
+                        DroneControlService.sendFrame(DroneCommProtocol.encodeWaypointActionDone(request.sequence))
+                    }
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Controller init failed", e)
@@ -564,7 +574,7 @@ class MainActivity : AppCompatActivity() {
                         if (callback == null) {
                             Log.w(TAG, "DEBUG_SIM onWaypointArrived 未注入")
                         } else {
-                            callback.invoke(stop, index)
+                            callback.invoke(DroneCommProtocol.WpArrivedPayload(stop, index))
                         }
                     }
                     "record_start" -> {
@@ -2024,6 +2034,7 @@ class MainActivity : AppCompatActivity() {
         dialogView.setTag(R.id.operation_log_scope, "巡航")
         val etServer = dialogView.findViewById<EditText>(R.id.etCruiseServer)
         val etGimbalPitch = dialogView.findViewById<EditText>(R.id.etCruiseGimbalPitch)
+        val swGlobalPitch = dialogView.findViewById<android.widget.Switch>(R.id.swCruiseGlobalPitch)
         val btnSetGimbalPitch = dialogView.findViewById<Button>(R.id.btnCruiseSetGimbalPitch)
         val spWp = dialogView.findViewById<Spinner>(R.id.spCruiseWp)
         val btnRefreshWp = dialogView.findViewById<Button>(R.id.btnCruiseRefreshWp)
@@ -2052,6 +2063,13 @@ class MainActivity : AppCompatActivity() {
                 tvStatus.text = text
                 tvStatus.setTextColor(color)
             }
+        }
+
+        modeController.onCruiseStartFailed = {
+            btnStart.isEnabled = true
+            btnStart.text = "开始巡航"
+            swGlobalPitch.isEnabled = true
+            setStatus("巡航启动失败，请检查日志后重试", 0xFFF44336.toInt())
         }
 
         fun refreshWaypoints() {
@@ -2117,17 +2135,23 @@ class MainActivity : AppCompatActivity() {
 
         // 开始巡航 → 通过 PSDK 发到 mode_manager，由它调用 sendCommand API
         btnStart.setLoggedClickListener {
-            setStatus("正在发送起飞指令...", 0xFFFF9800.toInt())
+            val pitch = etGimbalPitch.text.toString().trim().toFloatOrNull()
+            if (pitch == null || !pitch.isFinite() || pitch < -90f || pitch > 35f) {
+                setStatus("请输入 -90° 到 35° 的云台俯仰角", 0xFFF44336.toInt())
+                return@setLoggedClickListener
+            }
+            setStatus("正在确认巡航配置...", 0xFFFF9800.toInt())
             btnStart.isEnabled = false
-            modeController.cruiseStart()
-            btnStart.text = "起飞指令已发送"
+            swGlobalPitch.isEnabled = false
+            modeController.cruiseStart(swGlobalPitch.isChecked, pitch)
+            btnStart.text = "正在确认配置"
         }
 
         btnClose.setLoggedClickListener {
             dialog.dismiss()
         }
 
-        dialog.setOnDismissListener { }
+        dialog.setOnDismissListener { modeController.onCruiseStartFailed = null }
 
         dialog.show()
     }

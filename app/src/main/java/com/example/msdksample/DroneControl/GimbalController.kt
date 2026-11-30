@@ -136,6 +136,22 @@ class GimbalController(
         }
     }
 
+    /** 航点只控制俯仰，不改变机头跟随状态及另外两轴。 */
+    fun rotatePitch(pitch: Float, onResult: (Boolean, String) -> Unit) {
+        val rotation = GimbalAngleRotation().apply {
+            mode = GimbalAngleRotationMode.ABSOLUTE_ANGLE
+            this.pitch = pitch.toDouble()
+            roll = 0.0
+            yaw = 0.0
+            duration = 1.0
+            pitchIgnored = false
+            rollIgnored = true
+            yawIgnored = true
+            jointReferenceUsed = false
+        }
+        performRotate(rotation, "WP_PITCH", onResult)
+    }
+
     // ─────────────────────────────────────────────────────
     //  内部：调用 MSDK KeyRotateByAngle
     // ─────────────────────────────────────────────────────

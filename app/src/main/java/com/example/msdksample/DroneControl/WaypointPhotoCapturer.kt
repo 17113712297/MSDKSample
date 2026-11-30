@@ -3,9 +3,19 @@ package com.example.msdksample
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.example.msdksample.logs.OperationLogger
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import android.os.SystemClock
+import dji.sdk.keyvalue.key.GimbalKey
+import dji.sdk.keyvalue.key.KeyTools
+import dji.sdk.keyvalue.value.common.Attitude
+import dji.sdk.keyvalue.value.common.ComponentIndexType
+import dji.v5.common.callback.CommonCallbacks
+import dji.v5.common.error.IDJIError
+import dji.v5.manager.KeyManager
 
 /**
  * 到达航点抓拍。
@@ -22,7 +32,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class WaypointPhotoCapturer(
     private val store: WaypointPhotoStore,
     private val cameraProvider: () -> CameraController?,
-    private val enabledProvider: () -> Boolean
+    private val enabledProvider: () -> Boolean,
+    private val gimbalIndexProvider: () -> ComponentIndexType = { ComponentIndexType.LEFT_OR_MAIN }
 ) {
 
     companion object {
@@ -44,26 +55,29 @@ class WaypointPhotoCapturer(
     /** 抓拍成功（主线程回调），参数为落盘文件 */
     var onCaptured: ((File) -> Unit)? = null
 
-    fun onWaypointArrived(stopNumber: Int, wpIndex: Int) {
-        if (!enabledProvider()) {
-            status("媒体上传已关闭，跳过点位 $stopNumber 抓拍")
-            return
-        }
-
-        val camera = cameraProvider()
-        if (camera == null) {
-            status("相机未就绪，点位 $stopNumber 未抓拍")
-            return
-        }
-
-        if (!captureInFlight.compareAndSet(false, true)) {
-            status("上一张仍在处理，点位 $stopNumber 未抓拍")
-            return
-        }
-
-        status("点位 $stopNumber 到位，抓拍中")
-        mainHandler.postDelayed({
+    fun onWaypointArrived(request: DroneCommProtocol.WpArrivedPayload, onFrameTaken: () -> Unit) {
+        val stopNumber = request.stopNumber
+        val wpIndex = request.wpIndex
+        fun capture() {
+            if (!enabledProvider()) {
+                status("媒体上传已关闭，跳过点位 $stopNumber 抓拍")
+                onFrameTaken()
+                return
+            }
+            val camera = cameraProvider()
+            if (camera == null) {
+                status("相机未就绪，点位 $stopNumber 未抓拍")
+                onFrameTaken()
+                return
+            }
+            if (!captureInFlight.compareAndSet(false, true)) {
+                status("上一张仍在处理，点位 $stopNumber 未抓拍")
+                onFrameTaken()
+                return
+            }
+            status("点位 $stopNumber 到位，抓拍中")
             camera.captureFrame { snapshot ->
+                onFrameTaken()
                 if (snapshot == null) {
                     captureInFlight.set(false)
                     status("点位 $stopNumber 抓拍失败：没有可用视频帧")
@@ -100,7 +114,65 @@ class WaypointPhotoCapturer(
                     }
                 }
             }
-        }, CAPTURE_DELAY_MS)
+        }
+
+        val target = request.targetPitch
+        if (target == null) {
+            mainHandler.postDelayed({ capture() }, CAPTURE_DELAY_MS)
+            return
+        }
+        val start = SystemClock.elapsedRealtime()
+        var stableSamples = 0
+        val lastActual = AtomicReference<Double?>(null)
+        val angleCheckComplete = AtomicBoolean(false)
+        fun finishCheck(arrived: Boolean) {
+            if (!angleCheckComplete.compareAndSet(false, true)) return
+            if (!arrived) {
+                val msg = "点位 $stopNumber 云台未到位：目标 ${target}°，实际 ${lastActual.get()?.let { "%.1f".format(it) } ?: "未知"}°"
+                status(msg)
+                OperationLogger.state("航点云台", msg)
+            }
+            mainHandler.postDelayed({ capture() }, CAPTURE_DELAY_MS)
+        }
+        fun poll() {
+            if (angleCheckComplete.get()) return
+            if (SystemClock.elapsedRealtime() - start >= 3000L) {
+                finishCheck(false)
+                return
+            }
+            try {
+            KeyManager.getInstance().getValue(
+                KeyTools.createKey(GimbalKey.KeyGimbalAttitude, gimbalIndexProvider()),
+                object : CommonCallbacks.CompletionCallbackWithParam<Attitude> {
+                    override fun onSuccess(value: Attitude?) {
+                        if (angleCheckComplete.get()) return
+                        val actual = value?.pitch
+                        lastActual.set(actual)
+                        stableSamples = if (actual != null && kotlin.math.abs(actual - target) <= 2.0) stableSamples + 1 else 0
+                        if (stableSamples >= 2) finishCheck(true)
+                        else mainHandler.postDelayed({ poll() }, 100L)
+                    }
+                    override fun onFailure(error: IDJIError) {
+                        if (!angleCheckComplete.get()) mainHandler.postDelayed({ poll() }, 100L)
+                    }
+                }
+            )
+            } catch (e: Exception) {
+                OperationLogger.state("航点云台", "读取点位 $stopNumber 角度失败：${e.message}")
+                mainHandler.postDelayed({ poll() }, 100L)
+            }
+        }
+        mainHandler.postDelayed({
+            try {
+                GimbalController(gimbalIndexProvider()).rotatePitch(target) { ok, detail ->
+                    if (!ok) OperationLogger.state("航点云台", "点位 $stopNumber 转动指令失败：$detail")
+                }
+            } catch (e: Exception) {
+                OperationLogger.state("航点云台", "点位 $stopNumber 转动指令异常：${e.message}")
+            }
+            poll()
+        }, 200L)
+        mainHandler.postDelayed({ finishCheck(false) }, 3000L)
     }
 
     fun release() {

@@ -113,6 +113,15 @@
             android:textStyle="bold" />
     </LinearLayout>
 
+    <Switch
+        android:id="@+id/swCruiseGlobalPitch"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="全局云台角度优先（默认关闭）"
+        android:textColor="#FFFFFF"
+        android:checked="false" />
+
     <!-- 航线选择 -->
     <LinearLayout
         android:layout_width="match_parent"

@@ -4,6 +4,13 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.example.msdksample.logs.OperationLogger
+import dji.sdk.keyvalue.key.GimbalKey
+import dji.sdk.keyvalue.key.KeyTools
+import dji.sdk.keyvalue.value.common.ComponentIndexType
+import dji.sdk.keyvalue.value.common.Attitude
+import dji.v5.common.callback.CommonCallbacks
+import dji.v5.common.error.IDJIError
+import dji.v5.manager.KeyManager
 
 /**
  * WaypointController
@@ -23,12 +30,30 @@ class WaypointController {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     var logCallback: ((String) -> Unit)? = null
+    var gimbalIndexProvider: () -> ComponentIndexType = { ComponentIndexType.LEFT_OR_MAIN }
 
     fun recordWaypoint() {
-        log("CMD: record waypoint")
-        DroneControlService.sendFrame(
-            DroneCommProtocol.encodeSimple(DroneCommProtocol.CMD_RECORD_WAYPOINT)
+        try {
+        KeyManager.getInstance().getValue(
+            KeyTools.createKey(GimbalKey.KeyGimbalAttitude, gimbalIndexProvider()),
+            object : CommonCallbacks.CompletionCallbackWithParam<Attitude> {
+                override fun onSuccess(value: Attitude?) {
+                    val pitch = value?.pitch
+                    if (pitch == null || !pitch.isFinite()) {
+                        log("记录航点失败：云台俯仰角不可用")
+                        return
+                    }
+                    log("CMD: record waypoint pitch=$pitch")
+                    DroneControlService.sendFrame(DroneCommProtocol.encodeRecordWaypoint(pitch.toFloat()))
+                }
+                override fun onFailure(error: IDJIError) {
+                    log("记录航点失败：读取云台角度失败 ${error.description()}")
+                }
+            }
         )
+        } catch (e: Exception) {
+            log("记录航点失败：读取云台角度异常 ${e.message}")
+        }
     }
 
     fun saveWaypoints() {
