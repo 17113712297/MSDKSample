@@ -335,6 +335,8 @@ class MainActivity : AppCompatActivity() {
                 waypointCtrl.recordWaypoint()
                 Toast.makeText(this, "已请求记录当前航点", Toast.LENGTH_SHORT).show()
             },
+            onStartMarker = { waypointCtrl.recordMarkedWaypoint(1) },
+            onEndMarker = { waypointCtrl.recordMarkedWaypoint(2) },
             onSave = {
                 waypointCtrl.saveWaypoints()
                 Toast.makeText(this, "已请求保存航线", Toast.LENGTH_SHORT).show()
@@ -1859,6 +1861,8 @@ class MainActivity : AppCompatActivity() {
         val btnApplyWpName = dialogView.findViewById<Button>(R.id.btnCollectApplyWpName)
         val btnStart = dialogView.findViewById<Button>(R.id.btnCollectStart)
         val btnRecord = dialogView.findViewById<Button>(R.id.btnCollectRecord)
+        val btnStartMarker = dialogView.findViewById<Button>(R.id.btnCollectStartMarker)
+        val btnEndMarker = dialogView.findViewById<Button>(R.id.btnCollectEndMarker)
         val btnSave = dialogView.findViewById<Button>(R.id.btnCollectSave)
         val btnGen2D = dialogView.findViewById<Button>(R.id.btnCollectGen2D)
         val btnGenPixel = dialogView.findViewById<Button>(R.id.btnCollectGenPixel)
@@ -1953,8 +1957,10 @@ class MainActivity : AppCompatActivity() {
         modeController.onCollectStateChanged = { state ->
             updateUi(state)
             runOnUiThread {
+                btnStartMarker.isEnabled = btnRecord.isEnabled
+                btnEndMarker.isEnabled = btnRecord.isEnabled
                 if (modeController.collectStopPending) {
-                    listOf(btnRecord, btnSave, btnGen2D, btnGenPixel, btnStop, btnApplyMap, btnApplyWpName).forEach { it.isEnabled = false }
+                    listOf(btnRecord, btnStartMarker, btnEndMarker, btnSave, btnGen2D, btnGenPixel, btnStop, btnApplyMap, btnApplyWpName).forEach { it.isEnabled = false }
                     tvStatus.text = "正在结束，等待机载确认…"
                 } else {
                     btnApplyMap.isEnabled = true
@@ -1998,6 +2004,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnRecord.setLoggedClickListener { waypointCtrl.recordWaypoint() }
+        btnStartMarker.setLoggedClickListener { waypointCtrl.recordMarkedWaypoint(1) }
+        btnEndMarker.setLoggedClickListener { waypointCtrl.recordMarkedWaypoint(2) }
         btnSave.setLoggedClickListener { waypointCtrl.saveWaypoints() }
         btnGen2D.setLoggedClickListener { modeController.collectGen2D() }
         btnGenPixel.setLoggedClickListener { modeController.collectGenPixel() }
@@ -2065,8 +2073,65 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val spClimb = dialogView.findViewById<Spinner>(R.id.spAvoidanceClimb)
+        val spRoof = dialogView.findViewById<Spinner>(R.id.spAvoidanceRoof)
+        val spDescend = dialogView.findViewById<Spinner>(R.id.spAvoidanceDescend)
+        val btnReadAvoidance = dialogView.findViewById<Button>(R.id.btnReadAvoidanceModes)
+        val btnSaveAvoidance = dialogView.findViewById<Button>(R.id.btnSaveAvoidanceModes)
+        val tvAvoidanceStatus = dialogView.findViewById<TextView>(R.id.tvAvoidanceModesStatus)
+        val avoidanceSpinners = listOf(spClimb, spRoof, spDescend)
+        avoidanceSpinners.forEachIndexed { index, spinner ->
+            val options = if (index == 2) listOf("关闭", "只悬停") else listOf("关闭", "只悬停", "绕行（当前按关闭）")
+            spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, options).apply {
+                setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            }
+        }
+        var cruiseStarting = false
+        fun draftAvoidance() = "${spClimb.selectedItemPosition}${spRoof.selectedItemPosition}${spDescend.selectedItemPosition}"
+        fun avoidanceDirty() = modeController.avoidanceModes.modes?.let { draftAvoidance() != it } ?: false
+        fun renderAvoidance() {
+            val state = modeController.avoidanceModes
+            val editable = state.modes != null && !state.isBusy && !cruiseStarting
+            avoidanceSpinners.forEach { it.isEnabled = editable }
+            btnSaveAvoidance.isEnabled = editable
+            btnReadAvoidance.isEnabled = !state.isBusy && !cruiseStarting
+            btnStart.isEnabled = !cruiseStarting && !state.isBusy && !avoidanceDirty()
+            tvAvoidanceStatus.text = when {
+                state.status == AvoidanceModesState.Status.READING -> "正在读取机载分段避障配置…"
+                state.status == AvoidanceModesState.Status.SAVING -> "正在保存，等待机载回读与确认…"
+                state.status == AvoidanceModesState.Status.ERROR -> "未收到有效机载确认，请重试保存或重新读取"
+                state.status == AvoidanceModesState.Status.UNAVAILABLE -> "未读到配置（旧机载或连接不可用）；可沿用机载现有配置巡航"
+                avoidanceDirty() -> "有未保存的修改，请先保存再开始巡航"
+                state.status == AvoidanceModesState.Status.SAVED -> "机载已确认保存，下次巡航生效"
+                else -> "已读取机载配置；修改后请先保存"
+            }
+        }
+        // Draft selections must remain intact until an explicit save/read response arrives.
+        val selectionChanged = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                renderAvoidance()
+            }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+        }
+        avoidanceSpinners.forEach { it.onItemSelectedListener = selectionChanged }
+        modeController.avoidanceModes.modes?.forEachIndexed { index, value -> avoidanceSpinners[index].setSelection(value - '0') }
+        modeController.onAvoidanceModesChanged = {
+            runOnUiThread {
+                val state = modeController.avoidanceModes
+                if (state.status == AvoidanceModesState.Status.READY || state.status == AvoidanceModesState.Status.SAVED) {
+                    state.modes?.forEachIndexed { index, value -> avoidanceSpinners[index].setSelection(value - '0') }
+                }
+                renderAvoidance()
+            }
+        }
+        btnReadAvoidance.setLoggedClickListener { modeController.readAvoidanceModes() }
+        btnSaveAvoidance.setLoggedClickListener { modeController.saveAvoidanceModes(draftAvoidance()) }
+        modeController.readAvoidanceModes()
+        renderAvoidance()
+
         modeController.onCruiseStartFailed = {
-            btnStart.isEnabled = true
+            cruiseStarting = false
+            renderAvoidance()
             btnStart.text = "开始巡航"
             swGlobalPitch.isEnabled = true
             setStatus("巡航启动失败，请检查日志后重试", 0xFFF44336.toInt())
@@ -2135,12 +2200,18 @@ class MainActivity : AppCompatActivity() {
 
         // 开始巡航 → 通过 PSDK 发到 mode_manager，由它调用 sendCommand API
         btnStart.setLoggedClickListener {
+            if (modeController.avoidanceModes.isBusy || avoidanceDirty()) {
+                setStatus("请先等待避障配置读取完成，并保存修改后再开始巡航", 0xFFFF9800.toInt())
+                return@setLoggedClickListener
+            }
             val pitch = etGimbalPitch.text.toString().trim().toFloatOrNull()
             if (pitch == null || !pitch.isFinite() || pitch < -90f || pitch > 35f) {
                 setStatus("请输入 -90° 到 35° 的云台俯仰角", 0xFFF44336.toInt())
                 return@setLoggedClickListener
             }
             setStatus("正在确认巡航配置...", 0xFFFF9800.toInt())
+            cruiseStarting = true
+            renderAvoidance()
             btnStart.isEnabled = false
             swGlobalPitch.isEnabled = false
             modeController.cruiseStart(swGlobalPitch.isChecked, pitch)
@@ -2151,7 +2222,10 @@ class MainActivity : AppCompatActivity() {
             dialog.dismiss()
         }
 
-        dialog.setOnDismissListener { modeController.onCruiseStartFailed = null }
+        dialog.setOnDismissListener {
+            modeController.onCruiseStartFailed = null
+            modeController.onAvoidanceModesChanged = null
+        }
 
         dialog.show()
     }

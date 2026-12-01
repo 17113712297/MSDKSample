@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="380dp"
+    android:layout_height="wrap_content"
+    android:fillViewport="false">
+<LinearLayout
     android:layout_width="380dp"
     android:layout_height="wrap_content"
     android:background="#EE333333"
@@ -236,6 +240,38 @@
             android:textStyle="bold" />
     </LinearLayout>
 
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:orientation="horizontal">
+        <Button
+            android:id="@+id/btnCollectStartMarker"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:enabled="false"
+            android:backgroundTint="#1976D2"
+            android:text="车顶起点"
+            android:textColor="#FFFFFF" />
+        <Button
+            android:id="@+id/btnCollectEndMarker"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:layout_marginStart="6dp"
+            android:enabled="false"
+            android:backgroundTint="#1976D2"
+            android:text="车顶终点"
+            android:textColor="#FFFFFF" />
+    </LinearLayout>
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="每次记录一个航点，并标记车顶巡检段起点或终点"
+        android:textSize="12sp"
+        android:textColor="#CCCCCC" />
+
     <!-- 操作按钮：第二行 -->
     <LinearLayout
         android:layout_width="match_parent"
@@ -295,3 +331,4 @@
         android:textSize="13sp" />
 
 </LinearLayout>
+</ScrollView>

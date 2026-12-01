@@ -128,6 +128,32 @@ class ModeController {
     /** 分页状态回调（手动翻页 UI 用）：当前页条目、页码、是否还有上/下一页等 */
     var onFileListPageState: ((FileListPager.State) -> Unit)? = null
     var onSettingsResponse: ((Map<String, String>) -> Unit)? = null  // 设置配置回读
+    val avoidanceModes = AvoidanceModesState()
+    var onAvoidanceModesChanged: (() -> Unit)? = null
+    private val avoidanceModesTimeout = Runnable {
+        avoidanceModes.onTimeout()
+        notifyAvoidanceModes()
+    }
+
+    fun readAvoidanceModes() {
+        if (!avoidanceModes.beginRead()) return
+        mainHandler.postDelayed(avoidanceModesTimeout, 3000L)
+        notifyAvoidanceModes()
+        DroneControlService.sendFrame(DroneCommProtocol.encodeSimple(DroneCommProtocol.CMD_AVOIDANCE_MODES))
+    }
+
+    fun saveAvoidanceModes(value: String) {
+        if (!avoidanceModes.beginSave(value)) return
+        mainHandler.postDelayed(avoidanceModesTimeout, 3000L)
+        notifyAvoidanceModes()
+        DroneControlService.sendFrame(DroneCommProtocol.encodeAvoidanceModes(value))
+    }
+
+    private fun notifyAvoidanceModes() {
+        if (!avoidanceModes.isBusy) mainHandler.removeCallbacks(avoidanceModesTimeout)
+        onAvoidanceModesChanged?.invoke()
+    }
+
 
     // ============================================================
     //  建图模式指令
@@ -476,6 +502,11 @@ class ModeController {
     fun onSettingsResponsePayload(payload: ByteArray) {
         val raw = String(payload, Charsets.UTF_8)
         Log.i(TAG, "onSettingsResponsePayload: $raw")
+        if (raw.startsWith("avoidance_modes=")) {
+            if (avoidanceModes.onResponse(raw)) notifyAvoidanceModes()
+            return
+        }
+
         try {
             // 紧凑格式：a=val|b=val|c=val|d=val|e=val|f=val|g=val
             // a=server_ip, b=server_port, c=remote_controller_ip,
@@ -511,6 +542,9 @@ class ModeController {
     fun onCommandAck(cmd: Byte, success: Boolean) {
         Log.i(TAG, "onCommandAck: cmd=0x${cmd.toUByte().toString(16)} success=$success")
         when (cmd) {
+            DroneCommProtocol.CMD_AVOIDANCE_MODES -> {
+                if (avoidanceModes.onAck(success)) notifyAvoidanceModes()
+            }
             DroneCommProtocol.CMD_CRUISE_SET_GIMBAL_PITCH -> {
                 if (cruiseSetupStage == 1) {
                     mainHandler.removeCallbacks(cruiseSetupTimeout)
@@ -665,6 +699,7 @@ class ModeController {
         onFileListUpdated = null
         onFileListPageState = null
         onSettingsResponse = null
+        onAvoidanceModesChanged = null
     }
 
     private fun report(message: String) {

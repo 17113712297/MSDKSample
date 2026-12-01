@@ -56,6 +56,33 @@ class WaypointController {
         }
     }
 
+    fun recordMarkedWaypoint(marker: Int) {
+        require(marker == 1 || marker == 2)
+        val sent = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun send(pitch: Float?) {
+            if (!sent.compareAndSet(false, true)) return
+            log("CMD: record waypoint marker=$marker pitch=${pitch ?: "unavailable"}")
+            DroneControlService.sendFrame(DroneCommProtocol.encodeMarkedWaypoint(marker, pitch))
+        }
+        try {
+            KeyManager.getInstance().getValue(
+                KeyTools.createKey(GimbalKey.KeyGimbalAttitude, gimbalIndexProvider()),
+                object : CommonCallbacks.CompletionCallbackWithParam<Attitude> {
+                    override fun onSuccess(value: Attitude?) {
+                        send(value?.pitch?.toFloat()?.takeIf { it.isFinite() })
+                    }
+                    override fun onFailure(error: IDJIError) {
+                        log("标记采点：云台角度不可用，本航点不记录云台角度")
+                        send(null)
+                    }
+                }
+            )
+        } catch (e: Exception) {
+            log("标记采点：云台读取异常，本航点不记录云台角度")
+            send(null)
+        }
+    }
+
     fun saveWaypoints() {
         log("CMD: save waypoints")
         DroneControlService.sendFrame(

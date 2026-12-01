@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="380dp"
+    android:layout_height="wrap_content"
+    android:fillViewport="false">
+<LinearLayout
     android:layout_width="380dp"
     android:layout_height="wrap_content"
     android:background="#EE333333"
@@ -121,6 +125,105 @@
         android:text="全局云台角度优先（默认关闭）"
         android:textColor="#FFFFFF"
         android:checked="false" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:labelFor="@+id/spAvoidanceClimb"
+            android:text="爬升段:"
+            android:textColor="#DDDDDD" />
+        <Spinner
+            android:id="@id/spAvoidanceClimb"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:layout_marginStart="6dp"
+            android:background="#DD555555"
+            android:enabled="false" />
+    </LinearLayout>
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:labelFor="@+id/spAvoidanceRoof"
+            android:text="车顶巡检段:"
+            android:textColor="#DDDDDD" />
+        <Spinner
+            android:id="@id/spAvoidanceRoof"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:layout_marginStart="6dp"
+            android:background="#DD555555"
+            android:enabled="false" />
+    </LinearLayout>
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:labelFor="@+id/spAvoidanceDescend"
+            android:text="下降段:"
+            android:textColor="#DDDDDD" />
+        <Spinner
+            android:id="@id/spAvoidanceDescend"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:layout_marginStart="6dp"
+            android:background="#DD555555"
+            android:enabled="false" />
+    </LinearLayout>
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal">
+        <Button
+            android:id="@+id/btnReadAvoidanceModes"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:text="读取避障配置"
+            android:textColor="#FFFFFF"
+            android:backgroundTint="#555555" />
+        <Button
+            android:id="@+id/btnSaveAvoidanceModes"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:enabled="false"
+            android:text="保存避障配置"
+            android:textColor="#FFFFFF"
+            android:backgroundTint="#1976D2" />
+    </LinearLayout>
+    <TextView
+        android:id="@+id/tvAvoidanceModesStatus"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="正在读取分段避障配置…"
+        android:textColor="#CCCCCC"
+        android:textSize="12sp" />
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="保存后下次巡航生效；绕行当前按关闭处理"
+        android:textColor="#CCCCCC"
+        android:textSize="12sp" />
 
     <!-- 航线选择 -->
     <LinearLayout
@@ -250,3 +353,5 @@
         android:textSize="13sp" />
 
 </LinearLayout>
+
+</ScrollView>

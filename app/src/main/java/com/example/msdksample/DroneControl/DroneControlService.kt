@@ -497,6 +497,7 @@ class DroneControlService : Service() {
                         DroneCommProtocol.CMD_CRUISE_SET_SERVER.toInt() and 0xFF,
                         DroneCommProtocol.CMD_CRUISE_SET_GIMBAL_PITCH.toInt() and 0xFF,
                         DroneCommProtocol.CMD_CRUISE_PITCH_POLICY.toInt() and 0xFF,
+                        DroneCommProtocol.CMD_AVOIDANCE_MODES.toInt() and 0xFF,
                         DroneCommProtocol.CMD_SETTINGS_UPDATE.toInt() and 0xFF,
                         DroneCommProtocol.CMD_SETTINGS_RESTART_HTTP.toInt() and 0xFF -> "mode"
                         else -> null

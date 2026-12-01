@@ -171,6 +171,7 @@ object DroneCommProtocol {
 // ═══════════════════════════════════════════════════════
     const val CMD_WP_ARRIVED: Byte = 0x79
     const val CMD_WP_ACTION_DONE: Byte = 0x7A
+    const val CMD_AVOIDANCE_MODES: Byte = 0x7B
     const val WP_ARRIVED_PAYLOAD_LEN = 4
 
     // ═══════════════════════════════════════════════════════
@@ -390,6 +391,28 @@ object DroneCommProtocol {
         CMD_RECORD_WAYPOINT,
         ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putFloat(pitch).array()
     )
+
+    fun encodeMarkedWaypoint(marker: Int, pitch: Float?): ByteArray {
+        require(marker == 1 || marker == 2) { "Unknown waypoint marker" }
+        require(pitch == null || pitch.isFinite()) { "Invalid gimbal pitch" }
+        val payload = ByteBuffer.allocate(if (pitch == null) 1 else 5).order(ByteOrder.LITTLE_ENDIAN)
+            .put(marker.toByte())
+        if (pitch != null) payload.putFloat(pitch)
+        return encodePayload(CMD_RECORD_WAYPOINT, payload.array())
+    }
+
+    private fun validAvoidanceModes(value: String): Boolean =
+        value.length == 3 && value[0] in '0'..'2' && value[1] in '0'..'2' && value[2] in '0'..'1'
+
+    fun encodeAvoidanceModes(value: String): ByteArray {
+        require(validAvoidanceModes(value)) { "Invalid avoidance modes" }
+        return encodePayload(CMD_AVOIDANCE_MODES, value.toByteArray(Charsets.US_ASCII))
+    }
+
+    fun parseAvoidanceModesResponse(raw: String): String? {
+        if (!raw.startsWith("avoidance_modes=")) return null
+        return raw.removePrefix("avoidance_modes=").takeIf(::validAvoidanceModes)
+    }
 
     fun encodeCruisePitchPolicy(override: Boolean, pitch: Float): ByteArray = encodePayload(
         CMD_CRUISE_PITCH_POLICY,

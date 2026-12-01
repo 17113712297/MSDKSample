@@ -15,6 +15,8 @@ import java.util.Locale
 class OperationWorkspaceController(
     activity: AppCompatActivity,
     onRecord: () -> Unit,
+    onStartMarker: () -> Unit,
+    onEndMarker: () -> Unit,
     onSave: () -> Unit,
     onClear: () -> Unit,
     onFinish: () -> Unit
@@ -22,6 +24,8 @@ class OperationWorkspaceController(
     private val collectPanel = activity.findViewById<View>(R.id.quickCollectionPanel)
     private val collectStatus = activity.findViewById<TextView>(R.id.quickCollectionStatus)
     private val record = activity.findViewById<Button>(R.id.btnQuickRecordWaypoint)
+    private val startMarker = activity.findViewById<Button>(R.id.btnQuickStartMarker)
+    private val endMarker = activity.findViewById<Button>(R.id.btnQuickEndMarker)
     private val save = activity.findViewById<Button>(R.id.btnQuickSaveWaypoints)
     private val clear = activity.findViewById<Button>(R.id.btnQuickClearWaypoints)
     private val finish = activity.findViewById<Button>(R.id.btnQuickFinishCollect)
@@ -56,6 +60,8 @@ class OperationWorkspaceController(
             }
         }
         bind(record, "记录航点", onRecord)
+        bind(startMarker, "采点起点", onStartMarker)
+        bind(endMarker, "采点终点", onEndMarker)
         bind(save, "保存航线", onSave)
         bind(clear, "清空航点", onClear)
         bind(finish, "结束采点", onFinish)
@@ -68,7 +74,7 @@ class OperationWorkspaceController(
         collectPanel.visibility = if (active) View.VISIBLE else View.GONE
         collectStatus.text = if (stopping) "正在结束，等待机载确认…" else status
         collectStatus.setTextColor(if (stopping) 0xFFF4CE7C.toInt() else 0xFF5DE4AE.toInt())
-        listOf(record, save, clear, finish).forEach { it.isEnabled = active && !stopping }
+        listOf(record, startMarker, endMarker, save, clear, finish).forEach { it.isEnabled = active && !stopping }
         finish.text = if (stopping) "正在结束…" else "结束采点"
     }
 
