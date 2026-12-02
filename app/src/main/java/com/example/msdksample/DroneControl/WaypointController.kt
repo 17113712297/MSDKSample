@@ -1,6 +1,7 @@
 package com.example.msdksample
 
 import android.os.Handler
+import android.os.SystemClock
 import android.os.Looper
 import android.util.Log
 import com.example.msdksample.logs.OperationLogger
@@ -32,69 +33,121 @@ class WaypointController {
     var logCallback: ((String) -> Unit)? = null
     var gimbalIndexProvider: () -> ComponentIndexType = { ComponentIndexType.LEFT_OR_MAIN }
 
-    fun recordWaypoint() {
-        try {
-        KeyManager.getInstance().getValue(
-            KeyTools.createKey(GimbalKey.KeyGimbalAttitude, gimbalIndexProvider()),
-            object : CommonCallbacks.CompletionCallbackWithParam<Attitude> {
-                override fun onSuccess(value: Attitude?) {
-                    val pitch = value?.pitch
-                    if (pitch == null || !pitch.isFinite()) {
-                        log("记录航点失败：云台俯仰角不可用")
-                        return
-                    }
-                    log("CMD: record waypoint pitch=$pitch")
-                    DroneControlService.sendFrame(DroneCommProtocol.encodeRecordWaypoint(pitch.toFloat()))
-                }
-                override fun onFailure(error: IDJIError) {
-                    log("记录航点失败：读取云台角度失败 ${error.description()}")
+    private val commandState = WaypointCommandState()
+    var onStateChanged: (() -> Unit)? = null
+    val isCommandBlocked: Boolean get() = commandState.blocked
+    val statusMessage: String
+        get() {
+            val action = when (commandState.command) {
+                0x41 -> "记录航点"
+                0x42 -> "保存航线"
+                else -> "清空航点"
+            }
+            val late = if (commandState.lateAck) "迟到回执：" else ""
+            return when (commandState.phase) {
+                WaypointCommandState.Phase.PREPARING -> if (commandState.command == 0x41) "正在读取云台角度，请等待…" else "正在准备$action…"
+                WaypointCommandState.Phase.WAITING -> "$action 已发送，等待机载确认…"
+                WaypointCommandState.Phase.UNCONFIRMED -> "$action 超时未确认；请检查连接，等待回执，勿重复操作"
+                WaypointCommandState.Phase.IDLE -> when (commandState.result) {
+                    WaypointCommandState.Result.RECORDED -> "${late}航点已加入机载内存，请保存航线写入文件"
+                    WaypointCommandState.Result.SAVED -> "${late}航线已保存到 YAML 文件"
+                    WaypointCommandState.Result.CLEARED -> "${late}机载内存航点已清空"
+                    WaypointCommandState.Result.FAILED -> "$late$action 失败，请检查日志"
+                    WaypointCommandState.Result.PREPARE_FAILED -> "未发送航点：云台角度读取失败或超时"
+                    else -> ""
                 }
             }
-        )
-        } catch (e: Exception) {
-            log("记录航点失败：读取云台角度异常 ${e.message}")
         }
+    private val commandTimeout = Runnable {
+        if (commandState.expire(SystemClock.elapsedRealtime())) publishState()
     }
+
+    private fun onMain(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) action() else mainHandler.post { action() }
+    }
+
+    private fun begin(cmd: Byte): Long? {
+        if (DroneControlService.modeController?.collectStopPending == true) {
+            log("正在结束采点，请等待机载确认")
+            return null
+        }
+        val token = commandState.begin(cmd.toInt() and 0xFF, SystemClock.elapsedRealtime())
+        if (token == null) {
+            log(statusMessage)
+            return null
+        }
+        armTimeout()
+        publishState()
+        return token
+    }
+
+    private fun armTimeout() {
+        mainHandler.removeCallbacks(commandTimeout)
+        mainHandler.postDelayed(commandTimeout, WaypointCommandState.TIMEOUT_MS)
+    }
+
+    private fun publishState() {
+        if (!commandState.blocked) mainHandler.removeCallbacks(commandTimeout)
+        log(statusMessage)
+        onStateChanged?.invoke()
+    }
+
+    fun recordWaypoint() = record(null)
 
     fun recordMarkedWaypoint(marker: Int) {
         require(marker == 1 || marker == 2)
-        val sent = java.util.concurrent.atomic.AtomicBoolean(false)
-        fun send(pitch: Float?) {
-            if (!sent.compareAndSet(false, true)) return
-            log("CMD: record waypoint marker=$marker pitch=${pitch ?: "unavailable"}")
-            DroneControlService.sendFrame(DroneCommProtocol.encodeMarkedWaypoint(marker, pitch))
+        record(marker)
+    }
+
+    private fun record(marker: Int?) = onMain {
+        // Acquire before the asynchronous SDK call; every record entry shares this gate.
+        val token = begin(DroneCommProtocol.CMD_RECORD_WAYPOINT) ?: return@onMain
+        fun send(pitch: Float?) = onMain sendAction@ {
+            if (!commandState.markSent(token, SystemClock.elapsedRealtime())) return@sendAction
+            armTimeout()
+            publishState()
+            DroneControlService.sendFrame(if (marker == null) {
+                DroneCommProtocol.encodeRecordWaypoint(requireNotNull(pitch))
+            } else DroneCommProtocol.encodeMarkedWaypoint(marker, pitch))
+        }
+        fun unavailable() = onMain {
+            if (marker != null) {
+                send(null)
+            } else if (commandState.cancelPreparation(token)) publishState()
         }
         try {
             KeyManager.getInstance().getValue(
                 KeyTools.createKey(GimbalKey.KeyGimbalAttitude, gimbalIndexProvider()),
                 object : CommonCallbacks.CompletionCallbackWithParam<Attitude> {
                     override fun onSuccess(value: Attitude?) {
-                        send(value?.pitch?.toFloat()?.takeIf { it.isFinite() })
+                        val pitch = value?.pitch?.toFloat()?.takeIf { it.isFinite() }
+                        if (pitch == null) unavailable() else send(pitch)
                     }
                     override fun onFailure(error: IDJIError) {
-                        log("标记采点：云台角度不可用，本航点不记录云台角度")
-                        send(null)
+                        unavailable()
                     }
                 }
             )
         } catch (e: Exception) {
-            log("标记采点：云台读取异常，本航点不记录云台角度")
-            send(null)
+            unavailable()
         }
     }
 
-    fun saveWaypoints() {
-        log("CMD: save waypoints")
-        DroneControlService.sendFrame(
-            DroneCommProtocol.encodeSimple(DroneCommProtocol.CMD_SAVE_WAYPOINTS)
-        )
+    fun saveWaypoints() = sendSimple(DroneCommProtocol.CMD_SAVE_WAYPOINTS)
+
+    fun clearWaypoints() = sendSimple(DroneCommProtocol.CMD_CLEAR_WAYPOINTS)
+
+    private fun sendSimple(cmd: Byte) = onMain {
+        val token = begin(cmd) ?: return@onMain
+        if (!commandState.markSent(token, SystemClock.elapsedRealtime())) return@onMain
+        armTimeout()
+        publishState()
+        DroneControlService.sendFrame(DroneCommProtocol.encodeSimple(cmd))
     }
 
-    fun clearWaypoints() {
-        log("CMD: clear waypoints")
-        DroneControlService.sendFrame(
-            DroneCommProtocol.encodeSimple(DroneCommProtocol.CMD_CLEAR_WAYPOINTS)
-        )
+    /** Both legacy and standard ACK frames arrive here on the main thread. */
+    fun onCommandAck(cmd: Byte, success: Boolean) = onMain {
+        if (commandState.onAck(cmd.toInt() and 0xFF, success)) publishState()
     }
 
     private fun log(msg: String) {

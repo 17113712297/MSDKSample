@@ -166,7 +166,7 @@ class MainActivity : AppCompatActivity() {
 
     private var lastYawDeg = Double.NaN
     private var lastYawTimeMs = 0L
-    private val waypointCtrl = WaypointController()
+    private val waypointCtrl = DroneControlService.waypointController
 
     private lateinit var modeController: ModeController
     private lateinit var btnModeMapping: Button
@@ -331,16 +331,10 @@ class MainActivity : AppCompatActivity() {
                 }
             })
         operationWorkspace = OperationWorkspaceController(this,
-            onRecord = {
-                waypointCtrl.recordWaypoint()
-                Toast.makeText(this, "已请求记录当前航点", Toast.LENGTH_SHORT).show()
-            },
+            onRecord = { waypointCtrl.recordWaypoint() },
             onStartMarker = { waypointCtrl.recordMarkedWaypoint(1) },
             onEndMarker = { waypointCtrl.recordMarkedWaypoint(2) },
-            onSave = {
-                waypointCtrl.saveWaypoints()
-                Toast.makeText(this, "已请求保存航线", Toast.LENGTH_SHORT).show()
-            },
+            onSave = { waypointCtrl.saveWaypoints() },
             onClear = { confirmClearWaypoints() },
             onFinish = { confirmFinishCollect() })
         motorTemperatureMonitor = MotorTemperatureMonitor(::renderMotorTemperature)
@@ -363,6 +357,10 @@ class MainActivity : AppCompatActivity() {
         modeController = ModeController()
         waypointCtrl.gimbalIndexProvider = { currentCameraIndex }
         waypointCtrl.logCallback = { showTransientStatus(it) }
+        waypointCtrl.onStateChanged = {
+            renderCollectionWorkspace()
+            modeController.onCollectStateChanged?.invoke(modeController.collectState)
+        }
         DroneControlService.modeController = modeController
         setupModeController()
 
@@ -616,6 +614,9 @@ class MainActivity : AppCompatActivity() {
         debugSimReceiver = null
         collectDialog?.dismiss()
         collectDialog = null
+        waypointCtrl.onStateChanged = null
+        waypointCtrl.logCallback = null
+        waypointCtrl.gimbalIndexProvider = { ComponentIndexType.LEFT_OR_MAIN }
         if (::modeController.isInitialized) modeController.release()
         operationLogDialog?.dismiss()
         operationLogDialog = null
@@ -1687,12 +1688,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderCollectionWorkspace() {
         val active = modeController.isCollecting
-        operationWorkspace.setCollectionState(active, modeController.collectStopPending, when (modeController.collectState) {
-            ModeController.CollectState.IDLE -> "采点未开始"
-            ModeController.CollectState.RUNNING -> "正在采点"
-            ModeController.CollectState.MAP_2D_DONE -> "采点中 · 2D 地图已生成"
-            ModeController.CollectState.PIXEL_DONE -> "采点中 · 像素坐标已生成"
-        })
+        val blocked = waypointCtrl.isCommandBlocked
+        val stopping = modeController.collectStopPending
+        listOf(btnRecordWaypoint, btnSaveWaypoints, btnClearWaypoints).forEach { it.isEnabled = !blocked && !stopping }
+        val status = waypointCtrl.statusMessage.ifEmpty {
+            when (modeController.collectState) {
+                ModeController.CollectState.IDLE -> "采点未开始"
+                ModeController.CollectState.RUNNING -> "正在采点"
+                ModeController.CollectState.MAP_2D_DONE -> "采点中 · 2D 地图已生成"
+                ModeController.CollectState.PIXEL_DONE -> "采点中 · 像素坐标已生成"
+            }
+        }
+        operationWorkspace.setCollectionState(active, stopping, blocked, status)
         if (active && !collectionWorkspaceActive) {
             collectionWorkspaceActive = true
             collectDialog?.dismiss()
@@ -1705,6 +1712,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun confirmClearWaypoints() {
+        if (waypointCtrl.isCommandBlocked) {
+            showTransientStatus(waypointCtrl.statusMessage)
+            return
+        }
         AlertDialog.Builder(this).setTitle("清空全部航点？")
             .setMessage("将清空记录器内存中的全部航点，已保存的航线文件不受影响。此操作无法撤销。")
             .setPositiveButton("清空") { _, _ ->
@@ -1719,6 +1730,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun confirmFinishCollect() {
         if (!modeController.isCollecting || modeController.collectStopPending) return
+        if (waypointCtrl.isCommandBlocked) {
+            showTransientStatus(waypointCtrl.statusMessage)
+            return
+        }
         AlertDialog.Builder(this).setTitle("结束本次采点？")
             .setMessage("将停止雷达、定位和航点采集。请先保存需要保留的航线；结束操作不会自动保存航线。")
             .setPositiveButton("结束采点") { _, _ ->
@@ -1959,12 +1974,19 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 btnStartMarker.isEnabled = btnRecord.isEnabled
                 btnEndMarker.isEnabled = btnRecord.isEnabled
+                if (waypointCtrl.isCommandBlocked) {
+                    listOf(btnStart, btnRecord, btnStartMarker, btnEndMarker, btnSave, btnGen2D, btnGenPixel, btnStop,
+                        btnApplyMap, btnApplyWpName).forEach { it.isEnabled = false }
+                    tvStatus.text = waypointCtrl.statusMessage
+                } else if (waypointCtrl.statusMessage.isNotEmpty()) {
+                    tvStatus.text = waypointCtrl.statusMessage
+                }
                 if (modeController.collectStopPending) {
                     listOf(btnRecord, btnStartMarker, btnEndMarker, btnSave, btnGen2D, btnGenPixel, btnStop, btnApplyMap, btnApplyWpName).forEach { it.isEnabled = false }
                     tvStatus.text = "正在结束，等待机载确认…"
                 } else {
-                    btnApplyMap.isEnabled = true
-                    btnApplyWpName.isEnabled = true
+                    btnApplyMap.isEnabled = !waypointCtrl.isCommandBlocked
+                    btnApplyWpName.isEnabled = !waypointCtrl.isCommandBlocked
                 }
             }
         }
@@ -1995,6 +2017,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnStart.setLoggedClickListener {
+            if (waypointCtrl.isCommandBlocked) {
+                showTransientStatus(waypointCtrl.statusMessage)
+                return@setLoggedClickListener
+            }
             val mapFile = spMap.selectedItem?.toString()
             val wpName = etWpName.text.toString().trim()
             if (mapFile != null) modeController.collectSetMap(mapFile)

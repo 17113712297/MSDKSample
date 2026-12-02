@@ -47,13 +47,14 @@ class OperationWorkspaceController(
     private var homeVisibility = controls.visibility
     private var collecting = false
     private var collectStopping = false
+    private var waypointBlocked = false
     private var velocityActive = false
     val velocityControlsOnMain: Boolean get() = velocityActive
 
     init {
         fun bind(button: Button, name: String, action: () -> Unit) {
             button.setOnClickListener {
-                if (collecting && !collectStopping) {
+                if (collecting && !collectStopping && !waypointBlocked) {
                     OperationLogger.operation("采点快捷区：$name")
                     action()
                 }
@@ -68,13 +69,14 @@ class OperationWorkspaceController(
         updateVelocityTargets(0f, 0f, 0f, 0f)
     }
 
-    fun setCollectionState(active: Boolean, stopping: Boolean, status: String) {
+    fun setCollectionState(active: Boolean, stopping: Boolean, blocked: Boolean, status: String) {
         collecting = active
         collectStopping = stopping
+        waypointBlocked = blocked
         collectPanel.visibility = if (active) View.VISIBLE else View.GONE
         collectStatus.text = if (stopping) "正在结束，等待机载确认…" else status
-        collectStatus.setTextColor(if (stopping) 0xFFF4CE7C.toInt() else 0xFF5DE4AE.toInt())
-        listOf(record, startMarker, endMarker, save, clear, finish).forEach { it.isEnabled = active && !stopping }
+        collectStatus.setTextColor(if (stopping || blocked) 0xFFF4CE7C.toInt() else 0xFF5DE4AE.toInt())
+        listOf(record, startMarker, endMarker, save, clear, finish).forEach { it.isEnabled = active && !stopping && !blocked }
         finish.text = if (stopping) "正在结束…" else "结束采点"
     }
 

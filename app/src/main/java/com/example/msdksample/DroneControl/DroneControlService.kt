@@ -33,6 +33,9 @@ class DroneControlService : Service() {
             currentLensCode = lensCode
         }
 
+        /** App-wide gate survives Activity recreation and receives ACKs without an open dialog. */
+        val waypointController = WaypointController()
+
         // 静态持有 MainActivity 传入的 Controller 引用
         @Volatile
         var preflightController: PreflightController? = null
@@ -109,7 +112,6 @@ class DroneControlService : Service() {
     private val gimbalCtrl   = GimbalController()
     private val cameraCtrl   = CameraController()
     private val auxLightCtrl = AuxLightController()
-    private val waypointCtrl = WaypointController()
     private val payloadIndex = PayloadIndexType.UP
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -459,19 +461,9 @@ class DroneControlService : Service() {
             DroneCommProtocol.CMD_RECORD_WAYPOINT,
             DroneCommProtocol.CMD_SAVE_WAYPOINTS,
             DroneCommProtocol.CMD_CLEAR_WAYPOINTS -> {
-                val ok = frame.payload.size >= 2 && frame.payload[1] == DroneCommProtocol.ACK_OK
-                val cmdName = when (frame.cmd) {
-                    DroneCommProtocol.CMD_RECORD_WAYPOINT -> "记录航点"
-                    DroneCommProtocol.CMD_SAVE_WAYPOINTS  -> "保存航线"
-                    DroneCommProtocol.CMD_CLEAR_WAYPOINTS -> "清除航点"
-                    else -> "未知"
-                }
-                val resultMsg = if (ok) "$cmdName 成功" else "$cmdName 失败"
-                Log.i(TAG, "WAYPOINT ACK: $resultMsg")
-                mainHandler.post {
-                    android.widget.Toast.makeText(
-                        this, resultMsg, android.widget.Toast.LENGTH_SHORT
-                    ).show()
+                if (frame.payload.size >= 2 && frame.payload[0] == frame.cmd) {
+                    val ok = frame.payload[1] == DroneCommProtocol.ACK_OK
+                    mainHandler.post { waypointController.onCommandAck(frame.cmd, ok) }
                 }
             }
 
@@ -481,6 +473,11 @@ class DroneControlService : Service() {
                 if (frame.payload.size >= 2) {
                     val originalCmd = frame.payload[0]
                     val ok = frame.payload[1] == DroneCommProtocol.ACK_OK
+                    if (originalCmd == DroneCommProtocol.CMD_RECORD_WAYPOINT ||
+                        originalCmd == DroneCommProtocol.CMD_SAVE_WAYPOINTS ||
+                        originalCmd == DroneCommProtocol.CMD_CLEAR_WAYPOINTS) {
+                        mainHandler.post { waypointController.onCommandAck(originalCmd, ok) }
+                    }
                     if (OperationCommandNames.shouldRecord(originalCmd)) {
                         OperationLogger.result("机载回执", ok, "${OperationCommandNames.name(originalCmd)}：${if (ok) "机载已受理" else "机载拒绝或执行失败"}")
                     }

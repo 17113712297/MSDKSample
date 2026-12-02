@@ -331,6 +331,10 @@ class ModeController {
      * 启动雷达 + 定位 + 航线记录器(direct)
      */
     fun collectStart() {
+        if (DroneControlService.waypointController.isCommandBlocked) {
+            report("请先等待航点操作的机载回执，再开始采点")
+            return
+        }
         val frame = DroneCommProtocol.encodeSimple(DroneCommProtocol.CMD_COLLECT_START)
         DroneControlService.sendFrame(frame)
         Log.i(TAG, "collectStart")
@@ -364,6 +368,10 @@ class ModeController {
      * 停止雷达 + 定位 + 记录器
      */
     fun collectStop() {
+        if (DroneControlService.waypointController.isCommandBlocked) {
+            report("请先等待航点操作的机载回执，再结束采点")
+            return
+        }
         if (!collectSession.requestStop(SystemClock.elapsedRealtime())) {
             report(if (collectStopPending) "正在等待机载确认结束采点，请勿重复发送" else "当前没有已确认启动的采点任务")
             return
