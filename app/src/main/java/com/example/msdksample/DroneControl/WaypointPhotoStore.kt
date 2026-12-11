@@ -8,9 +8,7 @@ import java.util.Locale
 /**
  * 待上传的航点抓拍照片。
  *
- * 拍照时刻还拿不到 1.1 指令里的 detectTimeCur，所以本地先按点位命名落盘；
- * 等收到 1.1 指令、开始上传时再按 `{detectTimeCur}-pic-000N.jpg` 改名上传。
- * 这样照片和视频共用同一个批次前缀，前端按前缀就能把它们归到同一次任务里。
+ * 抓拍时先保存点位和照片编号，上传时从 1.1 指令的 detectTimeCur 取分钟生成文件名。
  */
 class WaypointPhotoStore(context: Context) {
 
@@ -18,23 +16,31 @@ class WaypointPhotoStore(context: Context) {
         private const val TAG = "WaypointPhoto"
         private const val DIR_NAME = "waypoint_photos"
 
-        /** 待上传照片上限，超出丢最旧的，避免长时间任务把遥控器存储写满 */
-        private const val MAX_PENDING = 80
+        const val PHOTOS_PER_WAYPOINT = 3
+        private const val MAX_PENDING = 80 * PHOTOS_PER_WAYPOINT
+        private val BURST_PHOTO = Regex("wp([1-9]\\d*)_([1-3])_\\d+\\.jpg")
+
+        internal fun uploadFileName(localName: String, detectTimeCur: String, legacyNumber: Int): String {
+            val photo = BURST_PHOTO.matchEntire(localName)
+                ?: return String.format(Locale.US, "%s-pic-%04d.jpg", detectTimeCur, legacyNumber)
+            val (waypoint, shot) = photo.destructured
+            return "${detectTimeCur.take(12)}-${waypoint}_$shot.jpg"
+        }
     }
 
     private val directory = File(context.applicationContext.filesDir, DIR_NAME).apply { mkdirs() }
 
-    /** 生成一个新的落盘文件（尚未写入内容） */
-    fun newPhotoFile(stopNumber: Int, wpIndex: Int): File {
+    fun savePhoto(stopNumber: Int, photoNumber: Int, jpeg: ByteArray): File {
         trimIfNeeded()
-        val name = String.format(
-            Locale.US,
-            "wp%02d_%03d_%d.jpg",
-            stopNumber.coerceIn(0, 99),
-            wpIndex.coerceIn(0, 999),
-            System.currentTimeMillis()
-        )
-        return File(directory, name)
+        val temporary = File.createTempFile("wp${stopNumber}_${photoNumber}_", ".tmp", directory)
+        val photo = File(directory, "${temporary.nameWithoutExtension}.jpg")
+        try {
+            temporary.writeBytes(jpeg)
+            check(temporary.renameTo(photo)) { "无法保存 ${photo.name}" }
+            return photo
+        } finally {
+            temporary.delete()
+        }
     }
 
     /** 待上传照片，按拍摄时间升序（先到的点位先传） */

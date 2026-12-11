@@ -2,6 +2,7 @@ package com.example.msdksample
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import dji.sdk.keyvalue.key.CameraKey
 import dji.sdk.keyvalue.key.KeyTools
@@ -35,12 +36,13 @@ class CameraController(
         private const val PHOTO_SETTLE_MS = 800L
         private const val RECORD_SETTLE_MS = 300L
 
-        /** 抓帧最长等待时间：超过就放弃并回报失败，避免占着监听不放 */
+        /** 一组抓帧的最长等待时间 */
         private const val CAPTURE_TIMEOUT_MS = 2_500L
+        private const val CAPTURE_FRAME_INTERVAL_MS = 100L
     }
 
     /**
-     * 单帧快照。只用于"到点抓一张图"，不参与常驻视觉处理。
+     * 航点抓拍快照。
      * bytes 是 YUV420_888 原始数据（I420 平面序），尺寸由 width/height 给出。
      */
     data class FrameSnapshot(
@@ -50,22 +52,40 @@ class CameraController(
         val capturedAtMs: Long
     )
 
-    private class PendingCapture(val onResult: (FrameSnapshot?) -> Unit)
-
     private val mainHandler = Handler(Looper.getMainLooper())
     var logCallback: ((String) -> Unit)? = null
 
     var frameCallback: ((data: ByteArray, offset: Int, length: Int, width: Int, height: Int) -> Unit)? = null
 
-    private val captureLock = Any()
-    @Volatile private var pendingCapture: PendingCapture? = null
-    @Volatile private var captureListenerRegistered = false
+    private var pendingCapture: PendingCapture? = null
 
     /**
-     * 抓帧专用监听：取到第一帧就摘掉自己。
+     * 每组抓拍用一个临时监听，拿到所需帧数或超时后摘除。
      * 常驻的 [frameListener] 是给视觉降落用的，两者互不干扰。
      */
-    private val captureListener = object : ICameraStreamManager.CameraFrameListener {
+    private inner class PendingCapture(
+        private val count: Int,
+        private val onResult: (List<FrameSnapshot>) -> Unit
+    ) : ICameraStreamManager.CameraFrameListener {
+        private val lock = Any()
+        private val frames = mutableListOf<FrameSnapshot>()
+        private var finished = false
+        private val timeout = Runnable { finish() }
+
+        fun start() {
+            mainHandler.postDelayed(timeout, CAPTURE_TIMEOUT_MS)
+            runCatching {
+                MediaDataCenter.getInstance().cameraStreamManager.addFrameListener(
+                    cameraIndex,
+                    ICameraStreamManager.FrameFormat.YUV420_888,
+                    this
+                )
+            }.onFailure {
+                Log.e(TAG, "注册抓帧监听失败", it)
+                finish()
+            }
+        }
+
         override fun onFrame(
             frameData: ByteArray,
             offset: Int,
@@ -74,34 +94,32 @@ class CameraController(
             height: Int,
             format: ICameraStreamManager.FrameFormat
         ) {
-            val pending = synchronized(captureLock) {
-                val current = pendingCapture ?: return
-                pendingCapture = null
-                current
+            val complete = synchronized(lock) {
+                if (finished || frames.size >= count) return
+                val now = SystemClock.elapsedRealtime()
+                val previous = frames.lastOrNull()
+                if (previous != null && now - previous.capturedAtMs < CAPTURE_FRAME_INTERVAL_MS) return
+                val bytes = runCatching { frameData.copyOfRange(offset, offset + length) }
+                    .onFailure { Log.w(TAG, "抓帧数据拷贝失败", it) }
+                    .getOrNull() ?: return
+                frames += FrameSnapshot(bytes, width, height, now)
+                frames.size == count
             }
-            mainHandler.removeCallbacks(captureTimeout)
-            unregisterCaptureListener()
-            val snapshot = runCatching {
-                FrameSnapshot(
-                    bytes = frameData.copyOfRange(offset, offset + length),
-                    width = width,
-                    height = height,
-                    capturedAtMs = android.os.SystemClock.elapsedRealtime()
-                )
-            }.onFailure { Log.w(TAG, "抓帧数据拷贝失败: ${it.message}") }.getOrNull()
-            mainHandler.post { pending.onResult(snapshot) }
+            if (complete) mainHandler.post { finish() }
         }
-    }
 
-    private val captureTimeout = Runnable {
-        val pending = synchronized(captureLock) {
-            val current = pendingCapture ?: return@Runnable
+        fun finish() {
+            val snapshots = synchronized(lock) {
+                if (finished) return
+                finished = true
+                frames.toList()
+            }
+            mainHandler.removeCallbacks(timeout)
             pendingCapture = null
-            current
+            runCatching { MediaDataCenter.getInstance().cameraStreamManager.removeFrameListener(this) }
+                .onFailure { Log.w(TAG, "摘除抓帧监听失败", it) }
+            onResult(snapshots)
         }
-        unregisterCaptureListener()
-        log("抓帧超时：${CAPTURE_TIMEOUT_MS}ms 内没有收到视频帧")
-        pending.onResult(null)
     }
 
     private val frameListener = object : ICameraStreamManager.CameraFrameListener {
@@ -138,61 +156,20 @@ class CameraController(
     }
 
     /**
-     * 抓取当前视频流的一帧（一次性）。
-     *
-     * 与 [startVideoStream] 的常驻监听完全独立：这里临时注册一个专用监听，
-     * 拿到第一帧就立即摘除，不会长时间占用解码带宽，也不会改动相机模式，
-     * 因此录像过程中抓图不会打断录像。画质即图传流分辨率。
-     *
-     * 失败或超时回调 null，调用方据此跳过本次抓图。
+     * 在主线程请求一组图传帧。超时会返回已收到的帧，录像期间也可以抓帧。
      */
-    fun captureFrame(onResult: (FrameSnapshot?) -> Unit) {
-        val accepted = synchronized(captureLock) {
-            if (pendingCapture != null) {
-                false
-            } else {
-                pendingCapture = PendingCapture(onResult)
-                true
-            }
-        }
-        if (!accepted) {
-            log("抓帧请求被忽略：上一帧仍在等待")
-            mainHandler.post { onResult(null) }
+    fun captureFrames(count: Int, onResult: (List<FrameSnapshot>) -> Unit) {
+        if (pendingCapture != null) {
+            mainHandler.post { onResult(emptyList()) }
             return
         }
-        log("CMD: captureFrame")
-        registerCaptureListener()
-        mainHandler.removeCallbacks(captureTimeout)
-        mainHandler.postDelayed(captureTimeout, CAPTURE_TIMEOUT_MS)
+        val capture = PendingCapture(count, onResult)
+        pendingCapture = capture
+        capture.start()
     }
 
-    private fun registerCaptureListener() {
-        if (captureListenerRegistered) return
-        try {
-            MediaDataCenter.getInstance().cameraStreamManager.addFrameListener(
-                cameraIndex,
-                ICameraStreamManager.FrameFormat.YUV420_888,
-                captureListener
-            )
-            captureListenerRegistered = true
-        } catch (e: Exception) {
-            Log.e(TAG, "注册抓帧监听失败: ${e.message}", e)
-            val pending = synchronized(captureLock) {
-                val current = pendingCapture ?: return
-                pendingCapture = null
-                current
-            }
-            mainHandler.removeCallbacks(captureTimeout)
-            mainHandler.post { pending.onResult(null) }
-        }
-    }
-
-    private fun unregisterCaptureListener() {
-        if (!captureListenerRegistered) return
-        captureListenerRegistered = false
-        runCatching {
-            MediaDataCenter.getInstance().cameraStreamManager.removeFrameListener(captureListener)
-        }.onFailure { Log.w(TAG, "摘除抓帧监听失败: ${it.message}") }
+    fun cancelFrameCapture() {
+        pendingCapture?.finish()
     }
 
     fun setMode(isPhoto: Boolean, onResult: (Boolean, String) -> Unit) {

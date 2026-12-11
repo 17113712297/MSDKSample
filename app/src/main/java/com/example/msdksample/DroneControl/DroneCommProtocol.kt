@@ -165,9 +165,9 @@ object DroneCommProtocol {
     // ═══════════════════════════════════════════════════════
 // ★ 航点到位事件 (0x79，Jetson → RC)
 //   机载 waypoint_tracker 的 stop_arrived 经桥接层转成本帧，
-//   遥控器收到后抓一帧图传画面，停录后随视频一起上传。
+//   遥控器收到后抓三帧图传画面，停录后随视频一起上传。
 //   payload: [stopNumber:u16 LE][wpIndex:u16 LE][sequence:u32 LE][hasPitch:u8][pitch:f32 LE]
-//   遥控器抓到视频帧后回传 0x7A(sequence)，返航途中机载不发该帧。
+//   遥控器结束本次抓拍后回传 0x7A(sequence)，返航途中机载不发该帧。
 // ═══════════════════════════════════════════════════════
     const val CMD_WP_ARRIVED: Byte = 0x79
     const val CMD_WP_ACTION_DONE: Byte = 0x7A

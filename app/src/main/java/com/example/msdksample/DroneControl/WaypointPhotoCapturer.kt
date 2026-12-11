@@ -20,7 +20,7 @@ import dji.v5.manager.KeyManager
 /**
  * 到达航点抓拍。
  *
- * 收到机载 0x79（航点到位）后延迟 [CAPTURE_DELAY_MS] 抓一帧图传画面，
+ * 收到机载 0x79（航点到位）后延迟 [CAPTURE_DELAY_MS] 抓三帧图传画面，
  * 等飞机在点位上悬停稳住、画面不糊了再抓。
  *
  * 抓的是视频流本身，不切相机模式、不下快门，所以**不会打断正在进行的录像**。
@@ -47,7 +47,8 @@ class WaypointPhotoCapturer(
     private val encoder = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "wp-photo-encode").apply { isDaemon = true }
     }
-    private val captureInFlight = AtomicBoolean(false)
+    private var activeRequest: DroneCommProtocol.WpArrivedPayload? = null
+    @Volatile private var released = false
 
     /** 状态提示（主线程回调） */
     var onStatus: ((String) -> Unit)? = null
@@ -55,62 +56,68 @@ class WaypointPhotoCapturer(
     /** 抓拍成功（主线程回调），参数为落盘文件 */
     var onCaptured: ((File) -> Unit)? = null
 
-    fun onWaypointArrived(request: DroneCommProtocol.WpArrivedPayload, onFrameTaken: () -> Unit) {
+    fun onWaypointArrived(request: DroneCommProtocol.WpArrivedPayload, onCaptureFinished: () -> Unit) {
         val stopNumber = request.stopNumber
-        val wpIndex = request.wpIndex
+        if (released) {
+            onCaptureFinished()
+            return
+        }
+        if (activeRequest != null) {
+            if (activeRequest != request) {
+                status("上一点位仍在抓拍，点位 $stopNumber 未抓拍")
+                onCaptureFinished()
+            }
+            return
+        }
+        activeRequest = request
+
+        fun finish() {
+            activeRequest = null
+            onCaptureFinished()
+        }
+
         fun capture() {
+            if (released) return
             if (!enabledProvider()) {
                 status("媒体上传已关闭，跳过点位 $stopNumber 抓拍")
-                onFrameTaken()
+                finish()
                 return
             }
             val camera = cameraProvider()
             if (camera == null) {
                 status("相机未就绪，点位 $stopNumber 未抓拍")
-                onFrameTaken()
+                finish()
                 return
             }
-            if (!captureInFlight.compareAndSet(false, true)) {
-                status("上一张仍在处理，点位 $stopNumber 未抓拍")
-                onFrameTaken()
-                return
-            }
-            status("点位 $stopNumber 到位，抓拍中")
-            camera.captureFrame { snapshot ->
-                onFrameTaken()
-                if (snapshot == null) {
-                    captureInFlight.set(false)
+
+            val count = WaypointPhotoStore.PHOTOS_PER_WAYPOINT
+            status("点位 $stopNumber 到位，正在抓拍 $count 张")
+            camera.captureFrames(count) { snapshots ->
+                finish()
+                if (released) return@captureFrames
+                if (snapshots.isEmpty()) {
                     status("点位 $stopNumber 抓拍失败：没有可用视频帧")
-                    return@captureFrame
-                }
-                if (encoder.isShutdown) {
-                    captureInFlight.set(false)
-                    return@captureFrame
+                    return@captureFrames
                 }
                 encoder.execute {
-                    val saved = runCatching {
-                        val jpeg = YuvJpegEncoder.encodeI420ToJpeg(
-                            data = snapshot.bytes,
-                            offset = 0,
-                            length = snapshot.bytes.size,
-                            width = snapshot.width,
-                            height = snapshot.height
-                        ) ?: error("JPEG 编码返回空")
-                        val target = store.newPhotoFile(stopNumber, wpIndex)
-                        target.writeBytes(jpeg)
-                        target to jpeg.size
-                    }.onFailure {
-                        Log.w(TAG, "点位 $stopNumber 照片落盘失败: ${it.message}")
-                    }.getOrNull()
-
-                    captureInFlight.set(false)
+                    val saved = snapshots.mapIndexedNotNull { index, snapshot ->
+                        runCatching {
+                            val jpeg = YuvJpegEncoder.encodeI420ToJpeg(
+                                data = snapshot.bytes,
+                                offset = 0,
+                                length = snapshot.bytes.size,
+                                width = snapshot.width,
+                                height = snapshot.height
+                            ) ?: error("JPEG 编码返回空")
+                            store.savePhoto(stopNumber, index + 1, jpeg)
+                        }.onFailure {
+                            Log.w(TAG, "点位 $stopNumber 第 ${index + 1} 张照片落盘失败", it)
+                        }.getOrNull()
+                    }
                     mainHandler.post {
-                        if (saved == null) {
-                            status("点位 $stopNumber 抓拍失败：编码或写盘异常")
-                        } else {
-                            status("点位 $stopNumber 已抓图 ${saved.second / 1024}KB，待停录后上传")
-                            onCaptured?.invoke(saved.first)
-                        }
+                        if (released) return@post
+                        status("点位 $stopNumber 抓拍完成 ${saved.size}/$count 张")
+                        saved.forEach { onCaptured?.invoke(it) }
                     }
                 }
             }
@@ -126,7 +133,7 @@ class WaypointPhotoCapturer(
         val lastActual = AtomicReference<Double?>(null)
         val angleCheckComplete = AtomicBoolean(false)
         fun finishCheck(arrived: Boolean) {
-            if (!angleCheckComplete.compareAndSet(false, true)) return
+            if (released || !angleCheckComplete.compareAndSet(false, true)) return
             if (!arrived) {
                 val msg = "点位 $stopNumber 云台未到位：目标 ${target}°，实际 ${lastActual.get()?.let { "%.1f".format(it) } ?: "未知"}°"
                 status(msg)
@@ -135,7 +142,7 @@ class WaypointPhotoCapturer(
             mainHandler.postDelayed({ capture() }, CAPTURE_DELAY_MS)
         }
         fun poll() {
-            if (angleCheckComplete.get()) return
+            if (released || angleCheckComplete.get()) return
             if (SystemClock.elapsedRealtime() - start >= 3000L) {
                 finishCheck(false)
                 return
@@ -176,12 +183,14 @@ class WaypointPhotoCapturer(
     }
 
     fun release() {
+        released = true
         mainHandler.removeCallbacksAndMessages(null)
-        encoder.shutdownNow()
+        cameraProvider()?.cancelFrameCapture()
+        encoder.shutdown()
     }
 
     private fun status(message: String) {
         Log.i(TAG, message)
-        mainHandler.post { onStatus?.invoke(message) }
+        mainHandler.post { if (!released) onStatus?.invoke(message) }
     }
 }

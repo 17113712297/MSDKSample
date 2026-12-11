@@ -263,8 +263,13 @@ class VideoTransferManager(
      *
      * 与自动上传互斥：传输进行中直接拒绝，避免两个线程同时操作媒体管理器。
      * 清理在传输线程池里串行执行，回调在后台线程触发。
+     *
+     * @param keepFailedUploads 定时清理传 true：保留待补传的失败媒体，避免把还没补传的素材悄悄删掉
      */
-    fun clearAllMediaFiles(onFinished: ((Boolean, String) -> Unit)? = null) {
+    fun clearAllMediaFiles(
+        keepFailedUploads: Boolean = false,
+        onFinished: ((Boolean, String) -> Unit)? = null
+    ) {
         if (sharedTransferRunning) {
             emitStatus("媒体传输进行中，请等传输结束后再清理")
             onFinished?.invoke(false, "媒体传输进行中")
@@ -279,7 +284,7 @@ class VideoTransferManager(
             var success = false
             var summary = "清理未完成"
             try {
-                summary = performClearAllMedia()
+                summary = performClearAllMedia(keepFailedUploads)
                 success = true
             } catch (error: Exception) {
                 summary = error.message ?: "清理失败"
@@ -299,7 +304,7 @@ class VideoTransferManager(
      * 与自动上传的不同点：
      * - 不受“媒体自动上传”开关限制（用户主动点了就是要传）；
      * - 不需要 1.1 指令，也不需要 45 秒安全窗口，直接用失败时留下的本地副本重传；
-     * - 沿用失败时的批次前缀（`{detectTimeCur}-vcr-0001.mp4` / `-pic-000N.jpg`），前端不会串批次；
+     * - 沿用首次上传的文件名和任务批次；
      * - 一个批次全部补传成功后才补发 `sendPicOver`，部分失败则下次继续补。
      *
      * 录制中拒绝执行：既要避免干扰当前录像，也要避免和下一批自动上传抢媒体管理器。
@@ -378,7 +383,8 @@ class VideoTransferManager(
                 emitStatus("补传中 ${uploaded + failed + 1}/$total: ${entry.uploadName}")
                 runCatching {
                     when (entry.type) {
-                        FailedUploadStore.TYPE_PHOTO -> uploadPhotoFile(host, file, entry.uploadName)
+                        FailedUploadStore.TYPE_PHOTO ->
+                            uploadPhotoFile(host, file, entry.uploadName, entry.detectTimeCur)
                         else -> uploadVideoFile(host, file, entry.uploadName)
                     }
                 }.onSuccess {
@@ -423,9 +429,9 @@ class VideoTransferManager(
         return summary
     }
 
-    private fun performClearAllMedia(): String {
+    private fun performClearAllMedia(keepFailedUploads: Boolean): String {
         emitStatus("清理遥控器本地缓存与已导出文件")
-        val localDeleted = clearLocalMediaFiles()
+        val localDeleted = clearLocalMediaFiles(keepFailedUploads)
         emitStatus("遥控器本地已清理 $localDeleted 个文件")
 
         var cameraDeleted = 0
@@ -444,6 +450,10 @@ class VideoTransferManager(
         val summary = buildString {
             append("遥控器 $localDeleted 个")
             append("，无人机 $cameraDeleted 个")
+            if (keepFailedUploads) {
+                val kept = failedUploadStore.summary().count
+                if (kept > 0) append("，保留 $kept 个待补传文件")
+            }
             if (storageUsageText.isNotBlank()) append("，$storageUsageText")
             if (cameraNote.isNotBlank()) append("（$cameraNote）")
         }
@@ -633,14 +643,25 @@ class VideoTransferManager(
 
     private data class StorageClearResult(val deleted: Int, val remaining: Int)
 
-    private fun clearLocalMediaFiles(): Int {
+    private fun clearLocalMediaFiles(keepFailedUploads: Boolean): Int {
         var deleted = 0
         val pendingPhotos = photoStore.pending().size
-        photoStore.clearPending()
-        deleted += pendingPhotos
+        if (keepFailedUploads) {
+            // 定时清理不碰还没轮到上传的航点照片，避免把当天已拍的素材清掉
+            if (pendingPhotos > 0) emitStatus("定时清理保留 $pendingPhotos 张待上传照片")
+        } else {
+            photoStore.clearPending()
+            deleted += pendingPhotos
+        }
 
-        // 待补传的失败媒体同样属于“遥控器本地媒体”，一并清掉
-        deleted += failedUploadStore.clearAll()
+        // 待补传的失败媒体同样属于“遥控器本地媒体”，一并清掉；
+        // 定时清理例外：保留它们，否则用户还没补传的素材会被自动删除
+        if (keepFailedUploads) {
+            val kept = failedUploadStore.summary().count
+            if (kept > 0) emitStatus("定时清理保留 $kept 个待补传文件")
+        } else {
+            deleted += failedUploadStore.clearAll()
+        }
 
         val videoDir = File(appContext.filesDir, VIDEO_DIR)
         videoDir.listFiles()?.forEach { file ->
@@ -1099,12 +1120,11 @@ class VideoTransferManager(
     /**
      * 上传本次任务攒下的航点照片。
      *
-     * 命名 `{detectTimeCur}-pic-000N.jpg`，与视频的 `-vcr-` 共用同一批次前缀，
-     * 前端按前缀归组即可把图与视频归到同一次任务下。
+     * 新抓拍按 `{任务时间到分钟}-{点位}_{照片序号}.jpg` 命名。
+     * 完整任务时间随请求传给服务端，用于跟同批视频分组。
      *
      * 单张失败不重试，也不立刻丢弃：把文件挪进失败暂存区并记下本批次前缀，
-     * 用户可在工具面板点“补传失败媒体”重新上传，补传时仍用 `{detectTimeCur}-pic-000N.jpg`，
-     * 不会因为换了批次前缀把旧图算进新任务。失败也不阻断后面的视频上传。
+     * 用户可在工具面板点“补传失败媒体”，沿用首次上传的文件名和批次。
      */
     private fun uploadPendingPhotos(host: String, command: VideoUploadCommand) {
         val photos = photoStore.pending()
@@ -1117,14 +1137,9 @@ class VideoTransferManager(
         emitStatus("开始上传 ${photos.size} 张航点照片")
         var uploadedCount = 0
         photos.forEachIndexed { index, photo ->
-            val uploadFileName = String.format(
-                Locale.US,
-                "%s-pic-%04d.jpg",
-                command.detectTimeCur,
-                index + 1
-            )
+            val uploadFileName = WaypointPhotoStore.uploadFileName(photo.name, command.detectTimeCur, index + 1)
             runCatching {
-                uploadPhotoFile(host, photo, uploadFileName)
+                uploadPhotoFile(host, photo, uploadFileName, command.detectTimeCur)
             }.onSuccess {
                 uploadedCount += 1
                 photoStore.delete(photo)
@@ -1159,14 +1174,15 @@ class VideoTransferManager(
             if (failedCount == 0) {
                 "航点照片上传完成 $uploadedCount/${photos.size}"
             } else {
-                "航点照片上传完成 $uploadedCount/${photos.size}，$failedCount 张失败已丢弃"
+                "航点照片上传完成 $uploadedCount/${photos.size}，$failedCount 张上传失败"
             }
         )
     }
 
-    private fun uploadPhotoFile(host: String, localFile: File, uploadFileName: String) {
+    private fun uploadPhotoFile(host: String, localFile: File, uploadFileName: String, detectTimeCur: String) {
         val encodedName = URLEncoder.encode(uploadFileName, StandardCharsets.UTF_8.name())
-        val requestPath = "/upload2WRJ?file=$encodedName"
+        val encodedBatch = URLEncoder.encode(detectTimeCur, StandardCharsets.UTF_8.name())
+        val requestPath = "/upload2WRJ?file=$encodedName&detectTimeCur=$encodedBatch"
 
         val response = FileInputStream(localFile).use { input ->
             MultipartHttpClient.postMultipart(

@@ -19,6 +19,14 @@
     </LinearLayout>
     <TextView style="@style/DashboardHint" android:text="补传失败媒体：把自动上传失败的视频和照片重新上传到前端，成功后自动删除遥控器副本。" />
     <TextView style="@style/DashboardHint" android:text="清除媒体文件：删除无人机 SD 卡以及遥控器上的全部视频、图片（含待补传文件），不可恢复。" />
+    <TextView style="@style/DashboardSection" android:text="定时清理" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
+        <EditText android:id="@+id/etAutoClearDays" android:layout_width="0dp" android:layout_weight="1" android:layout_height="48dp" android:inputType="number" android:singleLine="true" android:imeOptions="actionDone" android:hint="间隔天数" android:textColor="#FFFFFF" android:textColorHint="#7F94AE" android:backgroundTint="#8CA5C6" android:textSize="12sp" android:padding="8dp" />
+        <androidx.appcompat.widget.AppCompatButton android:id="@+id/btnAutoClearApply" style="@style/DashboardButton" android:text="启用" android:layout_width="0dp" android:layout_weight="1" android:layout_marginStart="8dp" />
+    </LinearLayout>
+    <androidx.appcompat.widget.AppCompatButton android:id="@+id/btnAutoClearCancel" style="@style/DashboardButton" android:text="取消定时清理" />
+    <TextView android:id="@+id/tvAutoClearStatus" style="@style/DashboardHint" android:text="未启用" />
+    <TextView style="@style/DashboardHint" android:text="从设置时刻起每满 N 天自动删除一次 SD 卡与遥控器媒体文件（N 取 1–365）；录像中或上传进行中会自动顺延，遥控器重启后任务继续。" />
     <TextView style="@style/DashboardSection" android:text="图传直播" />
     <androidx.appcompat.widget.AppCompatButton android:id="@+id/btnLiveStreamPanel" style="@style/DashboardButton" android:text="展开直播设置" />
     <LinearLayout android:id="@+id/liveStreamLayout" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:visibility="gone">

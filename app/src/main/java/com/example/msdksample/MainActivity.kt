@@ -33,6 +33,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.example.msdksample.devicereport.DeviceStatusReportManager
+import com.example.msdksample.transfer.MediaAutoClearScheduler
 import com.example.msdksample.transfer.VideoTransferManager
 import dji.sdk.keyvalue.key.CameraKey
 import dji.sdk.keyvalue.key.DJIKey
@@ -72,8 +73,6 @@ class MainActivity : AppCompatActivity() {
         const val TAG_SDK = "DBG_SDK"
         const val REATTACH_DELAY = 3_000L
         const val POLL_INTERVAL = 500L
-        const val AUTO_STREAM_RETRY_DELAY_MS = 3_000L
-        const val AUTO_STREAM_MAX_ATTEMPTS = 10
 
         /** 媒体传输提示条的停留时间：最后一条消息之后 3 秒自动消失 */
         const val TRANSIENT_STATUS_DURATION_MS = 3_000L
@@ -179,6 +178,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var liveStreamController: LiveStreamController
     private lateinit var deviceStatusReportManager: DeviceStatusReportManager
     private lateinit var videoTransferManager: VideoTransferManager
+    private var autoClearScheduler: MediaAutoClearScheduler? = null
     private lateinit var photoStore: WaypointPhotoStore
     private var photoCapturer: WaypointPhotoCapturer? = null
     private var photoCameraController: CameraController? = null
@@ -198,11 +198,8 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var currentTargetId = -1
     @Volatile private var previousLandingState: TaskState = TaskState.INACTIVE
 
-    private var autoStreamAttemptCount = 0
-    private var autoStreamAwaitingResult = false
-    private var autoStreamStopped = false
-    private var liveStreamTouchedByUser = false
     private var isLiveStreamPanelVisible = false
+    private var renderedLiveStreamAddress: String? = null
     private var recordingMonitorKey: DJIKey<Boolean>? = null
     private var lastRecordingState: Boolean? = null
 
@@ -215,9 +212,6 @@ class MainActivity : AppCompatActivity() {
             pollGimbalAttitude()
             pollHandler.postDelayed(this, POLL_INTERVAL)
         }
-    }
-    private val autoStartLiveStreamRunnable = Runnable {
-        attemptAutoStartLiveStream()
     }
 
     private val availableCameraUpdatedListener =
@@ -238,7 +232,6 @@ class MainActivity : AppCompatActivity() {
                     fpvWidget.updateVideoSource(source)
                     if (::liveStreamController.isInitialized) {
                         liveStreamController.updateLiveStreamCameraSource(source)
-                        liveStreamController.refreshConfiguredStreamAddress()
                     }
                     registerRecordingStateListener()
                     if (::landingController.isInitialized) {
@@ -354,6 +347,8 @@ class MainActivity : AppCompatActivity() {
             functionMenu.close()
             confirmClearMediaFiles()
         }
+        // ★ 定时清理：设定间隔天数后由调度器按周期自动执行删除
+        bindAutoClearControls()
         modeController = ModeController()
         waypointCtrl.gimbalIndexProvider = { currentCameraIndex }
         waypointCtrl.logCallback = { showTransientStatus(it) }
@@ -374,7 +369,7 @@ class MainActivity : AppCompatActivity() {
                 liveStreamController.getConfiguredStreamAddress()
             }
 
-            // ★ 航点抓拍：独立的相机实例只做"取一帧"，不影响视觉降落那条常驻流
+            // ★ 航点抓拍：独立相机实例抓取三帧图传画面
             photoStore = WaypointPhotoStore(this)
             photoCameraController = CameraController(currentCameraIndex)
             photoCapturer = WaypointPhotoCapturer(
@@ -406,6 +401,25 @@ class MainActivity : AppCompatActivity() {
                 }
                 liveStreamController.recoverAfterMediaTransfer(reason)
             }
+            // ★ 定时清理：每 N 天自动删一次媒体文件，删除动作直接复用“清除媒体文件”的流程
+            autoClearScheduler = MediaAutoClearScheduler(
+                context = this,
+                clearRunner = { completion ->
+                    // 定时清理保留待补传文件和待上传照片，只清 SD 卡与已上传的本地副本
+                    videoTransferManager.clearAllMediaFiles(keepFailedUploads = true) { success, summary ->
+                        completion(success, summary)
+                    }
+                },
+                mediaBusyProvider = { VideoTransferManager.isMediaBusy() },
+                recordingProvider = { isCameraRecordingSafely() },
+                onStatus = { message ->
+                    runOnUiThread {
+                        showTransientStatus(message)
+                        OperationLogger.state("定时清理", message)
+                        renderAutoClearStatus()
+                    }
+                }
+            ).also { it.start() }
             setupLiveStreamController()
             deviceStatusReportManager.start()
             landingController = LandingController(visionOperations)
@@ -429,7 +443,7 @@ class MainActivity : AppCompatActivity() {
                 runCatching { testCameraController?.stopVideoStream() }
             }
 
-            // ★ 机载上报航点到位（0x79）→ 抓一帧图传画面，停录后随视频一起上传
+            // ★ 机载上报航点到位（0x79）→ 抓三帧图传画面，停录后随视频一起上传
             DroneControlService.onWaypointArrived = { request ->
                 val capturer = photoCapturer
                 if (capturer == null) {
@@ -504,12 +518,12 @@ class MainActivity : AppCompatActivity() {
         ensureFpvSource("resume")
         if (!fpvSourceConfirmed) scheduleFpvSourceRetries()
         if (::liveStreamController.isInitialized) {
-            liveStreamController.bind()
             liveStreamController.updateLiveStreamCameraSource(currentCameraIndex)
-            liveStreamController.refreshConfiguredStreamAddress()
-            scheduleAutoStartLiveStream()
+            liveStreamController.bind()
         }
         registerRecordingStateListener()
+        // 回到前台时刷新一次定时清理状态，避免面板长时间显示旧的剩余天数
+        renderAutoClearStatus()
 
         compositeDisposable = CompositeDisposable()
         compositeDisposable?.add(
@@ -543,7 +557,6 @@ class MainActivity : AppCompatActivity() {
         if (::landingController.isInitialized) landingController.stopMission("界面退出前台，中止视觉降落")
         if (::preflightController.isInitialized) preflightController.cancel("界面退出前台，中止预检")
         pollHandler.removeCallbacks(pollRunnable)
-        pollHandler.removeCallbacks(autoStartLiveStreamRunnable)
         compositeDisposable?.dispose()
         compositeDisposable = null
     }
@@ -621,19 +634,19 @@ class MainActivity : AppCompatActivity() {
         operationLogDialog?.dismiss()
         operationLogDialog = null
         motorTemperatureMonitor?.stop()
-        pollHandler.removeCallbacks(autoStartLiveStreamRunnable)
         fpvSourceHandler.removeCallbacksAndMessages(null)
         MediaDataCenter.getInstance()
             .getCameraStreamManager()
             .removeAvailableCameraUpdatedListener(availableCameraUpdatedListener)
         if (::liveStreamController.isInitialized) {
-            liveStreamController.stopStreamIfNeeded()
             liveStreamController.release()
         }
         if (::deviceStatusReportManager.isInitialized) {
             deviceStatusReportManager.stop()
         }
         unregisterRecordingStateListener()
+        autoClearScheduler?.release()
+        autoClearScheduler = null
         if (::videoTransferManager.isInitialized) {
             videoTransferManager.statusCallback = null
             videoTransferManager.onTransferFinished = null
@@ -1342,8 +1355,11 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread { renderLiveStreamState(state) }
         }
         liveStreamController.updateLiveStreamCameraSource(currentCameraIndex)
+        val address = liveStreamController.getConfiguredStreamAddress()
+        liveStreamAddressText.text = address
+        liveStreamAddressInput.setText(address)
+        renderedLiveStreamAddress = address
         liveStreamController.bind()
-        liveStreamAddressInput.setText(liveStreamController.getConfiguredStreamAddress())
     }
 
     private fun registerRecordingStateListener() {
@@ -1394,32 +1410,28 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "直播模块尚未初始化", Toast.LENGTH_SHORT).show()
                 return@setLoggedClickListener
             }
-            liveStreamController.updateConfiguredStreamAddress(
-                liveStreamAddressInput.text?.toString().orEmpty()
-            )
-            if (::deviceStatusReportManager.isInitialized) {
-                deviceStatusReportManager.reportNow()
-            }
-            stopAutoStartLiveStream()
-            val result = if (liveStreamController.isStreaming()) {
+            if (liveStreamController.isStreamRequested()) {
                 liveStreamController.stopLiveStream()
             } else {
+                liveStreamController.updateConfiguredStreamAddress(
+                    liveStreamAddressInput.text?.toString().orEmpty()
+                )
+                if (::deviceStatusReportManager.isInitialized) {
+                    deviceStatusReportManager.reportNow()
+                }
                 liveStreamController.startRtmpLiveStream()
-            }
-            if (!result.accepted) {
-                Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
             }
         }
     }
 
     private fun renderLiveStreamState(state: LiveStreamUiState) {
         liveStreamAddressText.text = if (state.streamAddress.isBlank()) "--" else state.streamAddress
-        if (liveStreamAddressInput.text?.toString() != state.streamAddress) {
+        if (renderedLiveStreamAddress != state.streamAddress) {
+            renderedLiveStreamAddress = state.streamAddress
             liveStreamAddressInput.setText(state.streamAddress)
             liveStreamAddressInput.setSelection(liveStreamAddressInput.text?.length ?: 0)
         }
         liveStreamStatusText.text = state.streamStatusText
-        handleAutoStartLiveStreamState(state)
         liveStreamStatusText.setTextColor(
             when {
                 state.isError -> 0xFFD32F2F.toInt()
@@ -1427,16 +1439,16 @@ class MainActivity : AppCompatActivity() {
                 else -> 0xFFFFFFFF.toInt()
             }
         )
-        btnLiveStreamAction.isEnabled = !state.isBusy
+        btnLiveStreamAction.isEnabled = state.isRequested || !state.isBusy
         btnLiveStreamSave.isEnabled = !state.isBusy
         btnLiveStreamAction.text = when {
-            state.isBusy && state.isStreaming -> "正在停止..."
-            state.isBusy -> "正在开始..."
+            !state.isRequested && state.isBusy -> "正在停止..."
             state.isStreaming -> "停止 RTMP 推流"
+            state.isRequested -> "取消自动推流"
             else -> "开始 RTMP 推流"
         }
         btnLiveStreamAction.backgroundTintList = ColorStateList.valueOf(
-            if (state.isStreaming) 0xFFC62828.toInt() else 0xFF2E7D32.toInt()
+            if (state.isRequested) 0xFFC62828.toInt() else 0xFF2E7D32.toInt()
         )
         btnLiveStreamSave.backgroundTintList = ColorStateList.valueOf(0xFF1565C0.toInt())
     }
@@ -1448,96 +1460,6 @@ class MainActivity : AppCompatActivity() {
         btnLiveStreamPanel.backgroundTintList = ColorStateList.valueOf(
             if (isLiveStreamPanelVisible) 0xFF1976D2.toInt() else 0xFF455A64.toInt()
         )
-    }
-
-    private fun scheduleAutoStartLiveStream() {
-        if (!::liveStreamController.isInitialized ||
-            liveStreamTouchedByUser ||
-            autoStreamStopped ||
-            autoStreamAwaitingResult ||
-            liveStreamController.isStreaming()
-        ) {
-            return
-        }
-        if (autoStreamAttemptCount >= AUTO_STREAM_MAX_ATTEMPTS) {
-            autoStreamStopped = true
-            return
-        }
-        pollHandler.removeCallbacks(autoStartLiveStreamRunnable)
-        pollHandler.post(autoStartLiveStreamRunnable)
-    }
-
-    private fun attemptAutoStartLiveStream() {
-        if (!::liveStreamController.isInitialized ||
-            liveStreamTouchedByUser ||
-            autoStreamStopped ||
-            autoStreamAwaitingResult ||
-            isFinishing ||
-            isDestroyed
-        ) {
-            return
-        }
-        if (liveStreamController.isStreaming()) {
-            autoStreamStopped = true
-            return
-        }
-        if (autoStreamAttemptCount >= AUTO_STREAM_MAX_ATTEMPTS) {
-            autoStreamStopped = true
-            return
-        }
-
-        autoStreamAttemptCount += 1
-        val result = liveStreamController.startRtmpLiveStream()
-        if (result.accepted) {
-            autoStreamAwaitingResult = true
-        } else {
-            scheduleNextAutoStartIfNeeded(result.message)
-        }
-    }
-
-    private fun handleAutoStartLiveStreamState(state: LiveStreamUiState) {
-        if (liveStreamTouchedByUser || autoStreamStopped) {
-            return
-        }
-        if (state.isStreaming) {
-            autoStreamAwaitingResult = false
-            autoStreamStopped = true
-            pollHandler.removeCallbacks(autoStartLiveStreamRunnable)
-            return
-        }
-        if (!state.isBusy && autoStreamAwaitingResult) {
-            scheduleNextAutoStartIfNeeded(state.streamStatusText)
-        }
-    }
-
-    private fun scheduleNextAutoStartIfNeeded(message: String) {
-        autoStreamAwaitingResult = false
-        if (liveStreamTouchedByUser || autoStreamStopped) {
-            return
-        }
-        if (autoStreamAttemptCount >= AUTO_STREAM_MAX_ATTEMPTS) {
-            autoStreamStopped = true
-            return
-        }
-
-        val shouldRetry =
-            message == "Aircraft is not connected" ||
-                message == "RTMP address is empty"
-
-        if (!shouldRetry) {
-            autoStreamStopped = true
-            return
-        }
-
-        pollHandler.removeCallbacks(autoStartLiveStreamRunnable)
-        pollHandler.postDelayed(autoStartLiveStreamRunnable, AUTO_STREAM_RETRY_DELAY_MS)
-    }
-
-    private fun stopAutoStartLiveStream() {
-        liveStreamTouchedByUser = true
-        autoStreamStopped = true
-        autoStreamAwaitingResult = false
-        pollHandler.removeCallbacks(autoStartLiveStreamRunnable)
     }
 
     private fun switchLens(target: CameraVideoStreamSourceType) {
@@ -1556,7 +1478,6 @@ class MainActivity : AppCompatActivity() {
                     pollHandler.postDelayed({ refreshCameraLensUi("switch+800ms") }, 800L)
                     if (::liveStreamController.isInitialized) {
                         liveStreamController.updateLiveStreamCameraSource(currentCameraIndex)
-                        liveStreamController.refreshConfiguredStreamAddress()
                     }
                 }
 
@@ -2295,6 +2216,77 @@ class MainActivity : AppCompatActivity() {
             if (enabled) "媒体自动上传已开启" else "媒体自动上传已关闭：视频与图片均不上传"
         )
     }
+
+    /**
+     * 定时清理的输入区：天数 + 启用 + 取消，状态常驻显示在按钮下方。
+     *
+     * 这里不关闭侧边面板，用户点完“启用”要能立刻看到下次执行时间。
+     */
+    private fun bindAutoClearControls() {
+        val etDays = findViewById<EditText>(R.id.etAutoClearDays)
+        val btnApply = findViewById<Button>(R.id.btnAutoClearApply)
+        val btnCancel = findViewById<Button>(R.id.btnAutoClearCancel)
+
+        btnApply.setLoggedClickListener {
+            val scheduler = autoClearScheduler
+            if (scheduler == null) {
+                showTransientStatus("媒体服务未就绪，请稍后再设置")
+                return@setLoggedClickListener
+            }
+            val days = etDays.text.toString().trim().toIntOrNull()
+            if (days == null ||
+                days < MediaAutoClearScheduler.MIN_INTERVAL_DAYS ||
+                days > MediaAutoClearScheduler.MAX_INTERVAL_DAYS
+            ) {
+                showTransientStatus(
+                    "请输入 ${MediaAutoClearScheduler.MIN_INTERVAL_DAYS}-" +
+                        "${MediaAutoClearScheduler.MAX_INTERVAL_DAYS} 之间的天数"
+                )
+                return@setLoggedClickListener
+            }
+            AlertDialog.Builder(this)
+                .setTitle("定时清理媒体文件")
+                .setMessage(
+                    "从现在起每 $days 天自动删除一次：\n" +
+                        "• 无人机 SD 卡上的全部视频和照片\n" +
+                        "• 遥控器本地缓存的视频、图片与待补传文件\n\n" +
+                        "删除后无法恢复。录像或上传进行中会自动顺延，不会打断作业。\n\n" +
+                        "确认启用？"
+                )
+                .setNegativeButton("取消", null)
+                .setPositiveButton("启用") { _, _ ->
+                    scheduler.schedule(days)
+                    OperationLogger.state("工具", "启用定时清理：每 $days 天一次")
+                    renderAutoClearStatus()
+                }
+                .show()
+        }
+
+        btnCancel.setLoggedClickListener {
+            val scheduler = autoClearScheduler ?: return@setLoggedClickListener
+            if (!scheduler.isEnabled()) {
+                showTransientStatus("定时清理当前未启用")
+                return@setLoggedClickListener
+            }
+            scheduler.cancel()
+            OperationLogger.state("工具", "已取消定时清理")
+            renderAutoClearStatus()
+        }
+
+        renderAutoClearStatus()
+    }
+
+    private fun renderAutoClearStatus() {
+        val statusView = findViewById<TextView>(R.id.tvAutoClearStatus) ?: return
+        statusView.text = autoClearScheduler?.statusText() ?: "未启用"
+    }
+
+    /** 定时清理前的录制判断：读取异常时按“录制中”处理，宁可延后也不误删正在录制的文件 */
+    private fun isCameraRecordingSafely(): Boolean = runCatching {
+        KeyManager.getInstance().getValue(
+            KeyTools.createKey(CameraKey.KeyIsRecording, currentCameraIndex)
+        ) ?: false
+    }.getOrDefault(true)
 
     /** 手动补传自动上传失败的媒体，二次确认后再执行。 */
     private fun confirmRetryFailedUploads() {
