@@ -29,7 +29,8 @@ object DualMarkerLandingConfig {
     val markerPlaneHeightM: Double? = nestTopHeightM // 用户已确认：码面与起落架承载面同高
     // 用户指定下视光心到起落架接触面为 9 cm；与机身底部的 8 cm 尺寸分开。
     val cameraHeightAboveFeetM: Double? = 0.09
-    val handoffClearanceM: Double? = 0.50 // 用户指定：起落架距承载面 50 cm 时交给 DJI 自动降落
+    // 用户指定相机到码面 59 cm 交接，对应当前模型中起落架距承载面 50 cm。
+    val handoffClearanceM: Double? = 0.50
 
     // 双码输出是相机到码平面的法向距离，不是起落架离地高度。
     val cameraToBoardAtTouchdownM: Double?
@@ -43,16 +44,12 @@ object DualMarkerLandingConfig {
     fun nestClearanceM(cameraToBoardM: Double): Double? =
         cameraToBoardAtTouchdownM?.let { cameraToBoardM - it }
 
-    const val LOW_ALTITUDE_FALLBACK_MARGIN_M = 0.15
-    const val DESCENT_STALL_MS = 3500L
-    const val MIN_DESCENT_PROGRESS_M = 0.02
     const val FINAL_STATUS_WARNING_MS = 30_000L
+    const val FINAL_STATUS_TIMEOUT_MS = 90_000L
     const val MOTOR_OFF_WARNING_MS = 10_000L
     const val FINAL_COMMAND_TIMEOUT_MS = 8000L
     const val FINAL_CONFIRM_RETRY_MS = 2000L
     const val MAX_CONFIRM_ATTEMPTS = 3
-
-    const val ALIGN_TOLERANCE_M = 0.04 // 新旧机巢统一：飞机中心水平径向误差最多 4 cm
     const val MAX_REPROJECTION_ERROR_PX = 3.0
     const val MAX_POSITION_JUMP_M = 0.25
     const val MAX_YAW_JUMP_DEG = 20.0

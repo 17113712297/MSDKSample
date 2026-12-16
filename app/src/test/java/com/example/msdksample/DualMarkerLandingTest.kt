@@ -38,11 +38,34 @@ class DualMarkerLandingTest {
     }
 
     @Test fun handoffRequiresHeightAlignmentAndStabilityTogether() {
-        assertTrue(LandingVisionPolicy.canHandoff(0.3, 0.35, 0.02, 2.0, true))
-        assertFalse(LandingVisionPolicy.canHandoff(0.8, 0.35, 0.02, 2.0, true))
-        assertFalse(LandingVisionPolicy.canHandoff(0.3, 0.35, 0.20, 2.0, true))
-        assertFalse(LandingVisionPolicy.canHandoff(0.3, 0.35, 0.02, 20.0, true))
-        assertFalse(LandingVisionPolicy.canHandoff(0.3, 0.35, 0.02, 2.0, false))
-        assertFalse(LandingVisionPolicy.canHandoff(Double.NaN, 0.35, 0.02, 2.0, true))
+        assertTrue(LandingVisionPolicy.canHandoff(0.3, 0.35, 0.02, 2.0, true, LandingLimits.NEW_DUAL))
+        assertFalse(LandingVisionPolicy.canHandoff(0.8, 0.35, 0.02, 2.0, true, LandingLimits.NEW_DUAL))
+        assertFalse(LandingVisionPolicy.canHandoff(0.3, 0.35, 0.20, 2.0, true, LandingLimits.NEW_DUAL))
+        assertFalse(LandingVisionPolicy.canHandoff(0.3, 0.35, 0.02, 20.0, true, LandingLimits.NEW_DUAL))
+        assertFalse(LandingVisionPolicy.canHandoff(0.3, 0.35, 0.02, 2.0, false, LandingLimits.NEW_DUAL))
+        assertFalse(LandingVisionPolicy.canHandoff(Double.NaN, 0.35, 0.02, 2.0, true, LandingLimits.NEW_DUAL))
+    }
+
+    @Test fun configuredHandoffRejectsEveryDistanceAboveFiftyNineCentimeters() {
+        val handoffDepth = DualMarkerLandingConfig.handoffDepthM!!
+        assertTrue(LandingVisionPolicy.canHandoff(0.59, handoffDepth, 0.02, 1.0, true, LandingLimits.NEW_DUAL))
+        assertFalse(LandingVisionPolicy.canHandoff(0.5901, handoffDepth, 0.02, 1.0, true, LandingLimits.NEW_DUAL))
+        assertFalse(LandingVisionPolicy.canHandoff(0.69, handoffDepth, 0.02, 1.0, true, LandingLimits.NEW_DUAL))
+    }
+
+    @Test fun twoFpsAccumulatesStableFramesWhileOldMeasurementsCannotDriveControl() {
+        var count = 0
+        var previous = 0L
+        repeat(10) { i ->
+            val timestamp = 1000L + i * 500L
+            count = LandingVisionPolicy.nextStableFrameCount(count, previous, timestamp, 10)
+            assertTrue(LandingVisionPolicy.isFresh(timestamp + 50, timestamp, true, 200))
+            assertFalse(LandingVisionPolicy.isFresh(timestamp + 250, timestamp, true, 200))
+            assertTrue(LandingVisionPolicy.isFresh(timestamp + 250, timestamp, true, LandingVisionPolicy.MAX_FRAME_GAP_MS))
+            previous = timestamp
+        }
+        assertEquals(10, count)
+        assertEquals(1, LandingVisionPolicy.nextStableFrameCount(count, previous, previous + 1001, 10))
+        assertEquals(count, LandingVisionPolicy.nextStableFrameCount(count, previous, previous, 10))
     }
 }

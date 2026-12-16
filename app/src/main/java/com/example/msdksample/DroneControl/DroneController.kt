@@ -381,7 +381,7 @@ class DroneController {
     ) {
         val mode = KeyManager.getInstance().getValue(KeyTools.createKey(FlightControllerKey.KeyFlightMode))?.name
         if (mode !in setOf("NORMAL", "GPS_NORMAL", "POSITION_CTRL", "JOYSTICK", "VIRTUAL_STICK") ||
-            DroneControlService.landingController?.getTaskState()?.let { it != TaskState.INACTIVE } == true) {
+            DroneControlService.landingController?.isControlBusy() == true) {
             onResult(false, "N mode required and visual landing must be inactive")
             return
         }
@@ -519,7 +519,7 @@ class DroneController {
             if (feedFuture != null) return
             feedFuture = feedExecutor.scheduleAtFixedRate({
                 if (!virtualStickEnabled.get()) return@scheduleAtFixedRate
-                if (DroneControlService.landingController?.getTaskState()?.let { it != TaskState.INACTIVE } == true) {
+                if (DroneControlService.landingController?.isControlBusy() == true) {
                     suspendVelocityFeed()
                     return@scheduleAtFixedRate
                 }

@@ -54,6 +54,15 @@ class CameraController(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     var logCallback: ((String) -> Unit)? = null
+    var streamDiagnostic: ((String) -> Unit)? = null
+    private var lastFrameWidth = 0
+    private var lastFrameHeight = 0
+    private var lastFrameFormat: ICameraStreamManager.FrameFormat? = null
+
+    private fun emitStreamDiagnostic(message: String) {
+        runCatching { streamDiagnostic?.invoke(message) }
+            .onFailure { Log.w(TAG, "相机诊断回调失败", it) }
+    }
 
     var frameCallback: ((data: ByteArray, offset: Int, length: Int, width: Int, height: Int) -> Unit)? = null
 
@@ -131,12 +140,18 @@ class CameraController(
             height: Int,
             format: ICameraStreamManager.FrameFormat
         ) {
+            if (width != lastFrameWidth || height != lastFrameHeight || format != lastFrameFormat) {
+                lastFrameWidth = width; lastFrameHeight = height; lastFrameFormat = format
+                emitStreamDiagnostic("FRAME_FORMAT camera=$cameraIndex width=$width height=$height format=$format offset=$offset length=$length buffer=${frameData.size}")
+            }
             frameCallback?.invoke(frameData, offset, length, width, height)
         }
     }
 
     fun startVideoStream() {
         log("CMD: startVideoStream")
+        lastFrameWidth = 0; lastFrameHeight = 0; lastFrameFormat = null
+        emitStreamDiagnostic("STREAM_REGISTER_REQUEST camera=$cameraIndex format=YUV420_888")
         try {
             MediaDataCenter.getInstance().cameraStreamManager.addFrameListener(
                 cameraIndex,
@@ -144,15 +159,24 @@ class CameraController(
                 frameListener
             )
             log("视频帧监听器注册成功")
+            emitStreamDiagnostic("STREAM_REGISTER_OK camera=$cameraIndex，后续需实际帧回调确认")
         } catch (e: Exception) {
             Log.e(TAG, "❌ 注册视频帧监听器失败: ${e.message}", e)
             log("流注册异常: ${e.message}")
+            emitStreamDiagnostic("STREAM_REGISTER_ERROR camera=$cameraIndex error=${e.javaClass.simpleName}:${e.message}")
         }
     }
 
     fun stopVideoStream() {
         log("CMD: stopVideoStream")
-        MediaDataCenter.getInstance().cameraStreamManager.removeFrameListener(frameListener)
+        emitStreamDiagnostic("STREAM_REMOVE_REQUEST camera=$cameraIndex")
+        try {
+            MediaDataCenter.getInstance().cameraStreamManager.removeFrameListener(frameListener)
+            emitStreamDiagnostic("STREAM_REMOVE_OK camera=$cameraIndex")
+        } catch (error: Exception) {
+            emitStreamDiagnostic("STREAM_REMOVE_ERROR camera=$cameraIndex error=${error.message}")
+            throw error
+        }
     }
 
     /**

@@ -19,12 +19,60 @@ class LandingDockSessionTest {
         assertEquals(LandingDockType.NEW_DUAL, session.observe(id, true, false, 1500))
     }
 
-    @Test fun sparseOrAlternatingCandidatesCannotLock() {
+    @Test fun sparseNewCandidatesCannotLockAndLegacyCanStartFromOneValidFrame() {
         val session = LandingDockSession()
         val id = session.begin()
-        repeat(30) { i -> assertNull(session.observe(id, true, false, 1000L + i * 250)) }
-        repeat(30) { i -> assertNull(session.observe(id, i % 2 == 0, i % 2 != 0, 10000L + i * 50)) }
+        repeat(30) { i -> assertNull(session.observe(id, true, false, 1000L + i * 1001)) }
         assertNull(session.lockedType())
+        assertNull(session.observe(id, true, true, 40000))
+        assertEquals(LandingDockType.LEGACY_MULTI, session.observe(id, false, true, 40050))
+        assertEquals(1, session.confirmationStatus().frames)
+    }
+
+    @Test fun lowFrameRatesCanConfirmBothDockTypes() {
+        for (gap in listOf(500L, 667L, 1000L)) {
+            for (type in listOf(LandingDockType.NEW_DUAL)) {
+                val session = LandingDockSession()
+                val id = session.begin()
+                repeat(9) { i ->
+                    assertNull(session.observe(id, type == LandingDockType.NEW_DUAL,
+                        type == LandingDockType.LEGACY_MULTI, 1000L + i * gap))
+                }
+                assertEquals(type, session.observe(id, type == LandingDockType.NEW_DUAL,
+                    type == LandingDockType.LEGACY_MULTI, 1000L + 9 * gap))
+            }
+        }
+    }
+
+    @Test fun diagnosticSnapshotsPreservePeakAndResetCauseWithoutChangingConfirmation() {
+        val session = LandingDockSession()
+        val id = session.begin()
+        repeat(9) { i ->
+            assertNull(session.observe(id, true, false, 1000L + i * 100))
+            repeat(3) { assertEquals(i + 1, session.confirmationStatus().frames) }
+        }
+        assertNull(session.observe(id, false, false, 1900))
+        val reset = session.confirmationStatus()
+        assertEquals(0, reset.frames)
+        assertEquals(9, reset.peakFrames)
+        assertEquals(1, reset.resetCount)
+        assertEquals("本帧无有效位姿", reset.lastResetReason)
+        repeat(9) { i -> assertNull(session.observe(id, true, false, 2000L + i * 100)) }
+        assertEquals(LandingDockType.NEW_DUAL, session.observe(id, true, false, 2900))
+    }
+
+    @Test fun newTaskDoesNotInheritDiagnosticPeakOrResetCounts() {
+        val session = LandingDockSession()
+        val oldId = session.begin()
+        session.observe(oldId, true, false, 1000)
+        session.observe(oldId, false, false, 1100)
+        assertEquals(1, session.confirmationStatus().resetCount)
+        session.freeze()
+        session.begin()
+        val fresh = session.confirmationStatus()
+        assertEquals(0, fresh.frames)
+        assertEquals(0, fresh.peakFrames)
+        assertEquals(0, fresh.resetCount)
     }
 
     @Test fun ambiguityOrLossRestartsConfirmation() {
@@ -101,15 +149,32 @@ class LandingDockSessionTest {
         assertEquals(-0.18, LegacyMarkerLandingConfig.markers.getValue(7).y, 1e-9)
     }
 
-    @Test fun bothDocksUseSameLevelSupportAndFourCentimeterAlignment() {
+    @Test fun perDockLimitsMatchDesign() {
+        val n = LandingLimits.NEW_DUAL
+        assertEquals(0.03, n.enterRadialM, 1e-9)
+        assertEquals(0.04, n.holdRadialM, 1e-9)
+        assertEquals(0.04, n.handoffRadialM, 1e-9)
+        assertFalse(n.creepEnabled)
+        assertEquals(3.0, n.handoffYawDeg, 1e-9)
+
+        val l = LandingLimits.LEGACY_MULTI
+        assertEquals(0.03, l.enterRadialM, 1e-9)
+        assertEquals(0.04, l.holdRadialM, 1e-9)
+        assertEquals(0.03, l.handoffRadialM, 1e-9)
+        assertFalse(l.creepEnabled)
+        assertEquals(2.0, l.handoffYawDeg, 1e-9)
+    }
+    @Test fun bothDocksUseSameLevelSupportWithPerDockLimits() {
         assertNull(LandingDockGeometry.landingError())
         for (type in LandingDockType.entries) {
+            val limits = LandingLimits.forDock(type)
             assertEquals(0.09, LandingDockGeometry.touchdownDepthM(type), 1e-9)
             assertEquals(0.59, LandingDockGeometry.handoffDepthM(type), 1e-9)
             assertEquals(0.50, LandingDockGeometry.clearanceM(type, 0.59), 1e-9)
-            assertTrue(LandingVisionPolicy.canHandoff(0.59, LandingDockGeometry.handoffDepthM(type), 0.04, 2.9, true))
-            assertFalse(LandingVisionPolicy.canHandoff(0.59, LandingDockGeometry.handoffDepthM(type), 0.041, 2.9, true))
-            assertFalse(LandingVisionPolicy.canHandoff(0.59, LandingDockGeometry.handoffDepthM(type), 0.03, 3.0, true))
+            val handoffDepth = LandingDockGeometry.handoffDepthM(type)
+            assertTrue(LandingVisionPolicy.canHandoff(0.59, handoffDepth, limits.handoffRadialM, limits.handoffYawDeg - 0.1, true, limits))
+            assertFalse(LandingVisionPolicy.canHandoff(0.59, handoffDepth, limits.handoffRadialM + 0.001, limits.handoffYawDeg - 0.1, true, limits))
+            assertFalse(LandingVisionPolicy.canHandoff(0.59, handoffDepth, limits.handoffRadialM - 0.01, limits.handoffYawDeg, true, limits))
         }
     }
 }

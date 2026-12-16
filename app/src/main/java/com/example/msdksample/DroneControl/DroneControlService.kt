@@ -179,8 +179,9 @@ class DroneControlService : Service() {
         if (OperationCommandNames.shouldRecord(frame.cmd)) {
             OperationLogger.record("远端指令", "机载→遥控器", "收到：${OperationCommandNames.name(frame.cmd)}")
         }
-        val visualLandingActive = landingController?.getTaskState()?.let { it != TaskState.INACTIVE } == true
+        val visualLandingActive = landingController?.isControlBusy() == true
         if (visualLandingActive && frame.cmd == DroneCommProtocol.CMD_HOVER) {
+            landingController?.noteExternalEvent("REMOTE_HOVER", "远端悬停指令中止降落 cmd=${frame.cmd}", immediate = true)
             landingController?.stopMission("远端请求悬停，中止视觉降落")
             // ACK 仅表示已接受中止请求，不伪造悬停完成通知。
             sendAck(frame.cmd, DroneCommProtocol.ACK_OK)
@@ -191,6 +192,7 @@ class DroneControlService : Service() {
                 DroneCommProtocol.CMD_VEL, DroneCommProtocol.CMD_GIMBAL_YAW_FOLLOW,
                 DroneCommProtocol.CMD_GIMBAL_ANGLE, DroneCommProtocol.CMD_CAM_ZOOM,
                 DroneCommProtocol.CMD_CHECK_BEFORE_TAKEOFF)) {
+            landingController?.noteExternalEvent("REMOTE_BLOCKED", "cmd=${frame.cmd} name=${OperationCommandNames.name(frame.cmd)} ACK_FAIL=降落控制或清理占用")
             sendAck(frame.cmd, DroneCommProtocol.ACK_FAIL)
             return
         }
@@ -412,13 +414,18 @@ class DroneControlService : Service() {
             DroneCommProtocol.CMD_VISION_LANDING -> {
                 Log.i(TAG, "来自 Jetson: 视觉降落")
                 val ctrl = landingController
-                if (landingCommandPending.get()) return
+                if (landingCommandPending.get()) {
+                    ctrl?.noteExternalEvent("REMOTE_LANDING_PENDING", "重复请求，仍等待首次启动回执")
+                    return
+                }
                 if (ctrl?.getTaskState() == TaskState.LANDING) {
+                    ctrl.noteExternalEvent("REMOTE_LANDING_DUPLICATE", "既有任务运行中，重复确认ACK_OK")
                     // 同一任务的重发：视觉控制已启动，可重复确认而不重新接管。
                     sendAck(DroneCommProtocol.CMD_VISION_LANDING, DroneCommProtocol.ACK_OK)
                     return
                 }
                 if (ctrl?.getTaskState() == TaskState.LANDING_PREP) {
+                    ctrl.noteExternalEvent("REMOTE_LANDING_PREP_BUSY", "其他入口正在接管，返回ACK_FAIL")
                     // 其他入口正在接管，不能将此指令误认为降落已启动。
                     sendAck(DroneCommProtocol.CMD_VISION_LANDING, DroneCommProtocol.ACK_FAIL)
                     return
@@ -430,29 +437,34 @@ class DroneControlService : Service() {
 
                         // 只有确认着陆和停桨后才发送完成通知。
                         ctrl.onLandingSucceed = {
+                            ctrl.noteExternalEvent("REMOTE_LAND_COMPLETE", "确认着陆停桨后发送CMD_ACK_LAND_COMPLETE", immediate = true)
                             sendNotification(DroneCommProtocol.CMD_ACK_LAND_COMPLETE)
                         }
 
                         mainHandler.post {
                             runCatching {
                                 ctrl.startVisionLanding { accepted ->
+                                    runCatching { OperationLogger.state("降落远端", "diag=full-20261204b REMOTE_START_RESULT accepted=$accepted task=${ctrl.getTaskState()} busy=${ctrl.isControlBusy()}") }
                                     landingCommandPending.set(false)
                                     sendAck(DroneCommProtocol.CMD_VISION_LANDING,
                                         if (accepted) DroneCommProtocol.ACK_OK else DroneCommProtocol.ACK_FAIL)
                                 }
                             }.onFailure {
                                 Log.e(TAG, "视觉降落启动异常", it)
+                                runCatching { OperationLogger.state("降落远端", "REMOTE_START_EXCEPTION ${it.javaClass.simpleName}:${it.message}") }
                                 if (landingCommandPending.getAndSet(false))
                                     sendAck(DroneCommProtocol.CMD_VISION_LANDING, DroneCommProtocol.ACK_FAIL)
                             }
                         }
                     }.onFailure { Log.e(TAG, "视觉降落指令准备失败", it) }.getOrDefault(false)
                     if (!posted) {
+                        runCatching { OperationLogger.state("降落远端", "REMOTE_POST_FAILED 无法派发视觉降落启动") }
                         landingCommandPending.set(false)
                         sendAck(DroneCommProtocol.CMD_VISION_LANDING, DroneCommProtocol.ACK_FAIL)
                     }
                 } else {
                     Log.w(TAG, "landingController 未注入，忽略 CMD_VISION_LANDING")
+                    runCatching { OperationLogger.state("降落远端", "REMOTE_REJECT controllerPresent=${ctrl != null} geometryError=${LandingDockGeometry.landingError()} velocityPanel=$isVelocityPanelActive") }
                     sendAck(DroneCommProtocol.CMD_VISION_LANDING, DroneCommProtocol.ACK_FAIL)
                 }
             }

@@ -112,6 +112,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var yawRateText: TextView
     private lateinit var remainingTimeText: TextView
     private lateinit var taskStatusText: TextView
+    private lateinit var landingStatusText: TextView
+    private lateinit var gimbalText: TextView
     private lateinit var missionStatusText: TextView
     private lateinit var motorTemperatureText: TextView
     private lateinit var gimbalPitchText: TextView
@@ -194,7 +196,11 @@ class MainActivity : AppCompatActivity() {
     private data class VisionFrame(val bytes: ByteArray, val width: Int, val height: Int,
                                    val capturedAt: Long, val landingId: Long?, val checkId: Long?)
     private val visionFrames = LatestFrameProcessor<VisionFrame>(
-        { processVisionFrame(it) }, { error -> Log.e(TAG, "视觉工作线程异常", error) })
+        { processVisionFrame(it) }, { error ->
+            Log.e(TAG, "视觉工作线程异常", error)
+            if (::landingController.isInitialized) landingController.noteFrameEvent(LandingFrameEvent.WORKER_ERROR,
+                detail = "${error.javaClass.simpleName}:${error.message}")
+        })
     @Volatile private var currentTargetId = -1
     @Volatile private var previousLandingState: TaskState = TaskState.INACTIVE
 
@@ -208,6 +214,7 @@ class MainActivity : AppCompatActivity() {
         override fun run() {
             pollVelocity()
             pollYawRate()
+            pollGimbal()
             pollRemainingFlightTime()
             pollGimbalAttitude()
             pollHandler.postDelayed(this, POLL_INTERVAL)
@@ -706,6 +713,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** 云台俯仰角常显（下视时应接近 -90°）。 */
+    private fun pollGimbal() {
+        try {
+            val att = KeyManager.getInstance().getValue(
+                KeyTools.createKey(GimbalKey.KeyGimbalAttitude, currentCameraIndex)
+            )
+            runOnUiThread {
+                gimbalText.text = if (att == null) "云台 --" else "云台 P%+.1f°".format(att.pitch)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun pollYawRate() {
         if (::preflightController.isInitialized && preflightController.isChecking) return
 
@@ -812,9 +832,12 @@ class MainActivity : AppCompatActivity() {
             val sessionId = landingController.dockSession.activeId()
             runOnUiThread {
                 if (sessionId != null && landingController.dockSession.activeId() == sessionId) {
+                    landingController.noteExternalEvent("CAMERA_PREP", "UI线程开始初始化/清跟踪/注册帧监听", true)
                     ensureVisionSystemReady()
                     visionController?.resetTracking()
                     testCameraController?.startVideoStream()
+                } else {
+                    landingController.noteExternalEvent("CAMERA_PREP_IGNORED", "排队回调session=${sessionId}已过期", true)
                 }
             }
         }
@@ -831,8 +854,21 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 taskStatusText.text = "降落完成"
                 taskStatusText.setTextColor(0xFF5DE4AE.toInt())
+                landingStatusText.visibility = View.VISIBLE
+                landingStatusText.text = "降落完成"
+                landingStatusText.setTextColor(0xFF5DE4AE.toInt())
             }
             DroneControlService.sendFrame(DroneCommProtocol.encodeSimple(DroneCommProtocol.CMD_ACK_LAND_COMPLETE))
+        }
+        // 降落实时指标：间隙/径向误差/航向/对齐/油门/帧率/阻挡项，常显在状态栏
+        landingController.onLandingTelemetry = { t -> runOnUiThread { renderLandingTelemetry(t) } }
+        // 中止原因常驻显示（不再只靠几秒的 Toast）
+        landingController.onMissionStopped = { reason ->
+            runOnUiThread {
+                landingStatusText.visibility = View.VISIBLE
+                landingStatusText.setTextColor(0xFFFF949D.toInt())
+                landingStatusText.text = "降落已中止：$reason"
+            }
         }
         landingController.onTaskStateChanged = { state ->
             runOnUiThread {
@@ -956,6 +992,7 @@ class MainActivity : AppCompatActivity() {
 
         try {
             testCameraController = CameraController(currentCameraIndex)
+            testCameraController?.streamDiagnostic = { event -> landingController.noteExternalEvent("CAMERA_STREAM", event, true) }
             visionController = VisionController(landingController.dockSession)
 
             visionController?.onTargetLocked = { result ->
@@ -966,18 +1003,32 @@ class MainActivity : AppCompatActivity() {
                 currentTargetId = -1
                 landingController.invalidateVisionData()
             }
+            visionController?.onDiagnostics = { value -> landingController.updateVisionDiagnostics(value) }
 
             testCameraController?.frameCallback = frame@{ data, offset, length, width, height ->
                 val capturedAt = SystemClock.elapsedRealtime()
+                landingController.noteFrameEvent(LandingFrameEvent.CALLBACK, capturedAt, width, height,
+                    droppedTotal = visionFrames.droppedFrames)
                 val landingId = landingController.dockSession.activeId().takeIf { landingController.canProcessVision() }
                 val checkId = preflightController.activeCheckId()
-                if (landingId == null && checkId == null) return@frame
+                if (landingId == null && checkId == null) {
+                    landingController.noteFrameEvent(LandingFrameEvent.NOT_READY, capturedAt,
+                        detail = "phaseNotReady canProcess=${landingController.canProcessVision()}")
+                    return@frame
+                }
                 val pixels = width.toLong() * height
                 if (width <= 0 || height <= 0 || offset < 0 || pixels > Int.MAX_VALUE ||
-                    pixels > length || offset.toLong() + pixels > data.size) return@frame
+                    pixels > length || offset.toLong() + pixels > data.size) {
+                    landingController.noteFrameEvent(LandingFrameEvent.INVALID_Y, capturedAt,
+                        detail = "offset=$offset length=$length buffer=${data.size} dimensions=${width}x$height")
+                    return@frame
+                }
+                if (landingId != null) landingController.noteVisionInput(landingId, capturedAt, width, height)
                 // SDK 缓冲区可能被复用，只复制 Y 平面；最多保留一张待处理帧。
                 visionFrames.submit(VisionFrame(data.copyOfRange(offset, offset + pixels.toInt()),
                     width, height, capturedAt, landingId, checkId))
+                if (landingId != null) landingController.noteFrameEvent(LandingFrameEvent.SUBMITTED,
+                    capturedAt = capturedAt, droppedTotal = visionFrames.droppedFrames)
             }
             Log.i(TAG, "视觉流分发初始化完成")
         } catch (e: Throwable) {
@@ -1007,8 +1058,8 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "控制器未就绪，请重新连接飞机后重启 APP", Toast.LENGTH_SHORT).show()
             return
         }
-        if (landingController.getTaskState() != TaskState.INACTIVE) {
-            Toast.makeText(this, "正在降落，无法进行预检", Toast.LENGTH_SHORT).show()
+        if (landingController.isControlBusy()) {
+            Toast.makeText(this, "降落或控制权清理进行中，无法进行预检", Toast.LENGTH_SHORT).show()
             return
         }
         if (!preflightController.startCheck()) {
@@ -1017,15 +1068,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun processVisionFrame(frame: VisionFrame) {
+        val startedAt = SystemClock.elapsedRealtime()
+        if (frame.landingId != null) landingController.noteFrameEvent(LandingFrameEvent.WORKER_START,
+            startedAt, capturedAt = frame.capturedAt, droppedTotal = visionFrames.droppedFrames)
         val landing = frame.landingId != null && landingController.canProcessVision() &&
             landingController.dockSession.activeId() == frame.landingId
         val checking = frame.checkId != null && preflightController.activeCheckId() == frame.checkId
-        if ((!landing && !checking) || SystemClock.elapsedRealtime() - frame.capturedAt > LandingController.VISION_HOLD_MS) return
+        if ((!landing && !checking) || SystemClock.elapsedRealtime() - frame.capturedAt > LandingController.VISION_HOLD_MS) {
+            if (frame.landingId != null) landingController.noteFrameEvent(
+                if (landingController.dockSession.activeId() != frame.landingId) LandingFrameEvent.WRONG_SESSION else LandingFrameEvent.WORKER_SKIPPED,
+                capturedAt = frame.capturedAt,
+                detail = "frameSession=${frame.landingId} landing=$landing checking=$checking ageMs=${startedAt - frame.capturedAt}")
+            return
+        }
         currentTargetId = -1
         visionController?.processFrame(frame.bytes, 0, frame.bytes.size, frame.width, frame.height,
             frame.capturedAt, if (landing) frame.landingId else null)
         if (checking) preflightController.processFrame(frame.bytes, 0, frame.width, frame.height,
             currentTargetId != -1, frame.checkId!!, frame.capturedAt)
+        if (landing) landingController.noteFrameEvent(LandingFrameEvent.WORKER_DONE,
+            capturedAt = frame.capturedAt, droppedTotal = visionFrames.droppedFrames,
+            detail = "workerMs=${SystemClock.elapsedRealtime() - startedAt}")
     }
 
     private fun initUIWidgets() {
@@ -1052,6 +1115,8 @@ class MainActivity : AppCompatActivity() {
         remainingTimeText = findViewById(R.id.remainingTimeText)
         taskStatusText = findViewById(R.id.taskStatusText)
         missionStatusText = findViewById(R.id.missionStatusText)
+        landingStatusText = findViewById(R.id.landingStatusText)
+        gimbalText = findViewById(R.id.gimbalText)
         motorTemperatureText = findViewById(R.id.motorTemperatureText)
         gimbalPitchText = findViewById(R.id.gimbalPitchText)
         gimbalRollText = findViewById(R.id.gimbalRollText)
@@ -1343,6 +1408,30 @@ class MainActivity : AppCompatActivity() {
             TAG,
             "mission state=${missionCtrl.stateName} wp=${missionCtrl.wpIndex}/${missionCtrl.wpTotal}"
         )
+    }
+
+    /**
+     * 降落实时指标常显在底部状态栏第三行。
+     *
+     * 目的：现场不用连电脑看日志，就能判断"卡住"到底是
+     * 没对中（对齐=否）、丢帧（fps 很低）、还是到交接高度等稳定。
+     */
+    private fun renderLandingTelemetry(t: LandingController.LandingTelemetry) {
+        val clearance = if (t.clearanceM.isFinite()) "%.2f m".format(t.clearanceM) else "--"
+        val radial = if (t.radialCm.isFinite()) "%.1f cm".format(t.radialCm) else "--"
+        val yaw = if (t.yawDeg.isFinite()) "%.1f°".format(t.yawDeg) else "--"
+        landingStatusText.visibility = View.VISIBLE
+        landingStatusText.setTextColor(0xFF7FD8C4.toInt())
+        landingStatusText.text = buildString {
+            // 阻挡原因放最前面：万一被截断，也要先看到"为什么没降"。
+            append("降落").append(t.phase).append("｜").append(t.blocking)
+            append("｜间隙 ").append(clearance)
+            append("｜径向 ").append(radial)
+            append("｜yaw ").append(yaw)
+            append("｜对齐").append(if (t.aligned) "是" else "否")
+            append("｜油门 ").append("%.2f".format(t.throttle))
+            append("｜fps ").append("%.1f".format(t.fps))
+        }
     }
 
     private fun setupLiveStreamController() {

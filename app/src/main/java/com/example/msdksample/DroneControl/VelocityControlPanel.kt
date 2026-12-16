@@ -375,9 +375,8 @@ class VelocityControlPanel {
         }
 
         // 3. 前置检查：降落状态
-        val landingState = DroneControlService.landingController?.getTaskState()
-        if (landingState == TaskState.LANDING || landingState == TaskState.LANDING_PREP) {
-            val msg = "⚠️ 视觉降落进行中，无法启动速度控制"
+        if (DroneControlService.landingController?.isControlBusy() == true) {
+            val msg = "⚠️ 视觉降落或控制权清理进行中，无法启动速度控制"
             Log.w(TAG, msg)
             toastCallback?.invoke(msg)
             return
@@ -537,8 +536,7 @@ class VelocityControlPanel {
             }
 
             // ★ 安全检查：降落进行中则自停
-            val landingState = DroneControlService.landingController?.getTaskState()
-            if (landingState == TaskState.LANDING || landingState == TaskState.LANDING_PREP) {
+            if (DroneControlService.landingController?.isControlBusy() == true) {
                 Log.w(TAG, "🛑 检测到降落激活，速度面板自停")
                 mainHandler.post { forceStop("降落任务冲突") }
                 return

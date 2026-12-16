@@ -7,6 +7,87 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class LandingSafetyPolicyTest {
+    @Test fun closedDescentGateRecoversOnceYawConvergesInsideEnterThreshold() {
+        val gate = LandingAlignmentGate()
+        var yaw = 4.0
+        // 进门槛是 3°，4° 时门必须保持关闭
+        assertFalse(gate.update(0.02, yaw, true, LandingLimits.NEW_DUAL))
+        repeat(20) {
+            yaw -= LandingSafetyPolicy.alignmentYawRate(yaw) * 0.1
+            gate.update(0.02, yaw, true, LandingLimits.NEW_DUAL)
+        }
+        assertTrue(gate.open)
+        assertTrue(kotlin.math.abs(yaw) < LandingLimits.NEW_DUAL.enterYawDeg)
+    }
+
+    @Test fun lowAltitudeFallbackRequiresEnvelopeAndStability() {
+        val handoff = 0.60
+        assertTrue(LandingSafetyPolicy.lowAltitudeFallbackAllowed(0.70, handoff, 0.08, 6.0, true, true, true, 0.10, 8.0))
+        assertTrue(LandingSafetyPolicy.lowAltitudeFallbackAllowed(0.60, handoff, 0.10, 7.9, true, true, true, 0.10, 8.0))
+        // 太高 / 偏太多 / 航向太大 / 门关 / 稳定帧不足 / 非法值 都不允许兜底
+        assertFalse(LandingSafetyPolicy.lowAltitudeFallbackAllowed(0.90, handoff, 0.08, 6.0, true, true, true, 0.10, 8.0))
+        assertFalse(LandingSafetyPolicy.lowAltitudeFallbackAllowed(0.70, handoff, 0.12, 6.0, true, true, true, 0.10, 8.0))
+        assertFalse(LandingSafetyPolicy.lowAltitudeFallbackAllowed(0.70, handoff, 0.08, 9.0, true, true, true, 0.10, 8.0))
+        assertFalse(LandingSafetyPolicy.lowAltitudeFallbackAllowed(0.70, handoff, 0.08, 6.0, false, true, true, 0.10, 8.0))
+        assertFalse(LandingSafetyPolicy.lowAltitudeFallbackAllowed(0.70, handoff, 0.08, 6.0, true, false, true, 0.10, 8.0))
+        assertFalse(LandingSafetyPolicy.lowAltitudeFallbackAllowed(0.70, handoff, 0.08, 6.0, true, true, false, 0.10, 8.0))
+        assertFalse(LandingSafetyPolicy.lowAltitudeFallbackAllowed(Double.NaN, handoff, 0.08, 6.0, true, true, true, 0.10, 8.0))
+    }
+    @Test fun missingCommandCallbackExpiresAndLateCallbackCannotCompleteRetry() {
+        val request = LandingCommandRequest()
+        val first = request.begin(1000)
+        assertFalse(request.expire(8999))
+        assertTrue(request.pending)
+        assertTrue(request.expire(9000))
+        assertFalse(request.pending)
+        val retry = request.begin(9000)
+        assertFalse(request.complete(first))
+        assertTrue(request.pending)
+        assertTrue(request.complete(retry))
+        assertFalse(request.pending)
+        assertFalse(request.expire(20000))
+    }
+
+    @Test fun stoppingTaskInvalidatesOutstandingCallback() {
+        val request = LandingCommandRequest()
+        val old = request.begin(1000)
+        request.invalidate()
+        assertFalse(request.complete(old))
+        val current = request.begin(2000)
+        assertFalse(request.complete(old))
+        assertTrue(request.complete(current))
+    }
+
+    @Test fun descentStallRetriesAtTenSecondsAndStopsAtTwentySeconds() {
+        val watchdog = LandingDescentWatchdog()
+        assertEquals(LandingDescentWatchdog.Action.CONTINUE, watchdog.update(1000, 1.2))
+        assertEquals(LandingDescentWatchdog.Action.CONTINUE, watchdog.update(10999, 1.2))
+        assertEquals(LandingDescentWatchdog.Action.RETRY, watchdog.update(11000, 1.2))
+        assertEquals(LandingDescentWatchdog.Action.CONTINUE, watchdog.update(20999, 1.2))
+        assertEquals(LandingDescentWatchdog.Action.STOP, watchdog.update(21000, 1.2))
+    }
+
+    @Test fun genuineDescentAfterRecoveryRestartsProgressWindow() {
+        val watchdog = LandingDescentWatchdog()
+        watchdog.update(1000, 1.2)
+        assertEquals(LandingDescentWatchdog.Action.RETRY, watchdog.update(11000, 1.2))
+        assertEquals(LandingDescentWatchdog.Action.CONTINUE, watchdog.update(12000, 1.17))
+        assertEquals(LandingDescentWatchdog.Action.CONTINUE, watchdog.update(21000, 1.17))
+        assertEquals(LandingDescentWatchdog.Action.RETRY, watchdog.update(22000, 1.17))
+        watchdog.reset()
+        assertEquals(LandingDescentWatchdog.Action.CONTINUE, watchdog.update(50000, 1.17))
+    }
+
+    @Test fun smallDepthNoiseAndInvalidMeasurementsCannotResetProgressWindow() {
+        val watchdog = LandingDescentWatchdog()
+        watchdog.update(1000, 0.60)
+        watchdog.update(4000, 0.595)
+        watchdog.update(6000, 0.605)
+        watchdog.update(9000, Double.NaN)
+        assertEquals(LandingDescentWatchdog.Action.RETRY, watchdog.update(11000, 0.60))
+        assertEquals(LandingDescentWatchdog.Action.STOP, watchdog.update(21000, 0.60))
+    }
+
     @Test fun preflightAndLandingCannotOwnCameraAtSameTime() {
         val gate = VisionOperationGate()
         val preflight = gate.acquire(VisionOperationGate.Owner.PREFLIGHT)!!
@@ -62,18 +143,32 @@ class LandingSafetyPolicyTest {
         assertFalse(LandingSafetyPolicy.authorityValid(true, true, false))
     }
 
-    @Test fun hysteresisPreventsThresholdChatterWithoutExceedingFourCentimeters() {
+    @Test fun newDualKeepsOriginalStrictGate() {
         val gate = LandingAlignmentGate()
-        assertFalse(gate.update(0.035, 1.0, true))
-        assertTrue(gate.update(0.029, 1.0, true))
-        assertTrue(gate.update(0.039, 2.5, true))
-        assertFalse(gate.update(0.041, 1.0, true))
-        assertFalse(gate.update(0.039, 1.0, true))
-        assertTrue(gate.update(0.029, 1.0, true))
-        assertFalse(gate.update(0.029, 3.0, true))
-        assertFalse(gate.update(0.029, 2.5, true))
-        assertTrue(gate.update(0.029, 1.0, true))
-        assertFalse(gate.update(0.029, 1.0, false))
+        val limits = LandingLimits.NEW_DUAL
+        assertFalse(gate.update(0.035, 1.0, true, limits))  // 进门槛 3 cm
+        assertTrue(gate.update(0.029, 1.0, true, limits))
+        assertTrue(gate.update(0.039, 2.5, true, limits))   // 保持上限 4 cm / 3°
+        assertFalse(gate.update(0.041, 1.0, true, limits))  // 超过 4 cm 关闭
+        assertFalse(gate.update(0.029, 2.5, true, limits))  // 进门槛 2°，2.5° 不开
+        assertTrue(gate.update(0.029, 1.5, true, limits))
+    }
+    @Test fun legacyLimitsFollowHoverHandoffPolicy() {
+        // 旧机巢改为“当前高度对中后一次交接”，门限回到严格值（由 LegacyHoverLandingPolicy 给出）。
+        val limits = LandingLimits.LEGACY_MULTI
+        assertEquals(LegacyHoverLandingPolicy.MAX_RADIAL_ERROR_M, limits.enterRadialM, 1e-9)
+        assertEquals(LegacyHoverLandingPolicy.MAX_YAW_ERROR_DEG, limits.enterYawDeg, 1e-9)
+        assertEquals(LegacyHoverLandingPolicy.MAX_RADIAL_ERROR_M, limits.handoffRadialM, 1e-9)
+        assertFalse(limits.creepEnabled)
+
+        val gate = LandingAlignmentGate()
+        assertFalse(gate.update(0.035, 1.0, true, limits))   // 进门槛 3 cm
+        assertTrue(gate.update(0.029, 1.0, true, limits))
+        assertTrue(gate.update(0.039, 2.5, true, limits))    // 保持 4 cm / 3°
+        assertFalse(gate.update(0.041, 1.0, true, limits))   // 超过 4 cm 关闭
+        assertFalse(gate.update(0.029, 2.5, true, limits))   // 进门槛 2°，2.5° 不开
+        assertTrue(gate.update(0.029, 1.5, true, limits))
+        assertFalse(gate.update(0.029, 1.5, false, limits))  // 失帧立即关
     }
 
     @Test fun yawControlSlowsNearAlignmentThreshold() {

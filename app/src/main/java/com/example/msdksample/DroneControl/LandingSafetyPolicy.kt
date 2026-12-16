@@ -16,6 +16,10 @@ object LandingSafetyPolicy {
     const val MAX_HANDOFF_TILT_DEG = 3.0
     const val ENTER_RADIAL_ERROR_M = 0.03
     const val ENTER_YAW_ERROR_DEG = 2.0
+    // 下降许可门的阈值按机巢类型放在 DescentLimits / LandingLimits 里。
+    const val COMMAND_TIMEOUT_MS = 8000L
+    const val RELEASE_RETRY_MS = 2000L
+    const val MAX_RELEASE_ATTEMPTS = 3
 
     /** 常规对齐角速度上限 */
     const val ALIGN_YAW_CAP_DEG = 20.0
@@ -68,6 +72,33 @@ object LandingSafetyPolicy {
     /** 视觉帧失效时是否仍在 yaw 保持窗口内（只保持航向，平移/升降照旧清零）。 */
     fun shouldHoldYaw(nowMs: Long, lastValidMs: Long, holdMs: Long = YAW_HOLD_MS): Boolean =
         lastValidMs > 0L && nowMs >= lastValidMs && nowMs - lastValidMs <= holdMs
+
+    /**
+     * 低空兜底（带偏差交接）：在交接高度上方 15 cm 内，偏差在限幅内且已经稳定，
+     * 但 3.5 s 内没有取得 2 cm 的下降进展 → 允许带偏差交给 DJI 自动降落。
+     *
+     * 限幅由 [DescentLimits] 按机巢类型给出（新版 4 cm/3°，旧版 10 cm/8°）。
+     */
+    const val FALLBACK_CLEARANCE_MARGIN_M = 0.15
+    const val FALLBACK_WINDOW_MS = 3_500L
+    const val FALLBACK_MIN_PROGRESS_M = 0.02
+
+    fun lowAltitudeFallbackAllowed(
+        clearanceM: Double,
+        handoffClearanceM: Double,
+        radialErrorM: Double,
+        yawErrorDeg: Double,
+        aligned: Boolean,
+        stable: Boolean,
+        settled: Boolean,
+        maxRadialM: Double,
+        maxYawDeg: Double
+    ): Boolean = aligned && stable && settled &&
+        clearanceM.isFinite() && radialErrorM.isFinite() && yawErrorDeg.isFinite() &&
+        clearanceM >= -0.03 &&
+        clearanceM <= handoffClearanceM + FALLBACK_CLEARANCE_MARGIN_M &&
+        radialErrorM <= maxRadialM &&
+        abs(yawErrorDeg) < maxYawDeg
 }
 
 /**
@@ -96,17 +127,105 @@ class FrameRateEstimator(private val window: Int = 6) {
     }
 }
 
-/** 3 cm / 2° 内进入下降，仍以 4 cm / 3° 为退出上限；失帧立即关闭。 */
+/**
+ * 下降许可门：分“进入 / 保持”两级，具体阈值由 [DescentLimits] 按机巢类型给出。
+ *
+ * - 新版双码机巢：进 3 cm/2°、保持 4 cm/3°（恢复改动前的严格标准）；
+ * - 旧版 12 码机巢：进 8 cm/3°、保持 12 cm/8°（起步与偏差时走蠕降）。
+ *
+ * 交接与兜底阈值同样来自 [DescentLimits]，不再使用全局常量。
+ */
 class LandingAlignmentGate {
     var open = false
         private set
     fun reset() { open = false }
-    fun update(radialError: Double, yawError: Double, freshAndStable: Boolean): Boolean {
+    fun update(
+        radialError: Double,
+        yawError: Double,
+        freshAndStable: Boolean,
+        limits: DescentLimits
+    ): Boolean {
         if (!freshAndStable || !radialError.isFinite() || !yawError.isFinite() || radialError < 0.0 ||
-            radialError > DualMarkerLandingConfig.ALIGN_TOLERANCE_M || abs(yawError) >= 3.0) {
+            radialError > limits.holdRadialM ||
+            abs(yawError) >= limits.holdYawDeg) {
             open = false
-        } else if (!open && radialError <= LandingSafetyPolicy.ENTER_RADIAL_ERROR_M &&
-            abs(yawError) < LandingSafetyPolicy.ENTER_YAW_ERROR_DEG) open = true
+        } else if (!open && radialError <= limits.enterRadialM &&
+            abs(yawError) < limits.enterYawDeg) open = true
         return open
+    }
+}
+
+/** 每次请求使用独立编号；超时后的旧回调不能结束后续请求。 */
+class LandingCommandRequest {
+    private var sequence = 0L
+    private var startedAtMs = 0L
+    @Volatile var pending = false
+        private set
+
+    @Synchronized
+    fun begin(nowMs: Long): Long {
+        sequence++
+        startedAtMs = nowMs
+        pending = true
+        return sequence
+    }
+
+    @Synchronized
+    fun complete(requestId: Long): Boolean {
+        if (!pending || requestId != sequence) return false
+        pending = false
+        return true
+    }
+
+    @Synchronized
+    fun expire(nowMs: Long, timeoutMs: Long = LandingSafetyPolicy.COMMAND_TIMEOUT_MS): Boolean {
+        if (!pending || nowMs - startedAtMs < timeoutMs) return false
+        invalidate()
+        return true
+    }
+
+    @Synchronized
+    fun invalidate() {
+        sequence++
+        pending = false
+    }
+}
+
+/** 持续无下降进展时先恢复一次，再交回人工；进展以累计 2 cm 为准。 */
+class LandingDescentWatchdog(
+    private val windowMs: Long = 10_000L,
+    private val minProgressM: Double = 0.02
+) {
+    enum class Action { CONTINUE, RETRY, STOP }
+    private var baselineDepth = Double.NaN
+    private var baselineTimeMs = 0L
+    private var retried = false
+
+    /** 只读诊断；不推进计时器，也不改变重试状态。 */
+    fun diagnostics(nowMs: Long, depthM: Double): String =
+        "baselineDepth=$baselineDepth progressM=${baselineDepth - depthM} " +
+            "noProgressMs=${if (baselineDepth.isFinite()) nowMs - baselineTimeMs else 0L} " +
+            "windowMs=$windowMs minProgressM=$minProgressM retried=$retried"
+
+    fun reset() {
+        baselineDepth = Double.NaN
+        baselineTimeMs = 0L
+        retried = false
+    }
+
+    fun update(nowMs: Long, depthM: Double): Action {
+        if (!depthM.isFinite() || depthM <= 0.05) return Action.CONTINUE
+        if (baselineDepth.isNaN() || baselineDepth - depthM >= minProgressM) {
+            baselineDepth = depthM
+            baselineTimeMs = nowMs
+            retried = false
+            return Action.CONTINUE
+        }
+        if (nowMs - baselineTimeMs < windowMs) return Action.CONTINUE
+        baselineDepth = depthM
+        baselineTimeMs = nowMs
+        if (retried) return Action.STOP
+        retried = true
+        return Action.RETRY
     }
 }
