@@ -14,6 +14,8 @@ import java.util.Locale
 /** 活动作业直接在图传旁操作。速度区复用原控件，避免两套按钮状态和回调不同步。 */
 class OperationWorkspaceController(
     activity: AppCompatActivity,
+    /** 车顶起点/终点的一次性状态由宿主持有，弹窗与主画面共用。 */
+    private val markerState: MarkerUsageState,
     onRecord: () -> Unit,
     onStartMarker: () -> Unit,
     onEndMarker: () -> Unit,
@@ -52,21 +54,28 @@ class OperationWorkspaceController(
     val velocityControlsOnMain: Boolean get() = velocityActive
 
     init {
-        fun bind(button: Button, name: String, action: () -> Unit) {
+        fun bind(button: Button, name: String, action: () -> Unit, allowed: () -> Boolean = { true }) {
             button.setOnClickListener {
-                if (collecting && !collectStopping && !waypointBlocked) {
+                if (collecting && !collectStopping && !waypointBlocked && allowed()) {
                     OperationLogger.operation("采点快捷区：$name")
                     action()
                 }
             }
         }
         bind(record, "记录航点", onRecord)
-        bind(startMarker, "采点起点", onStartMarker)
-        bind(endMarker, "采点终点", onEndMarker)
+        bind(startMarker, "采点起点", { onStartMarker(); applyMarkerButtons() }, allowed = { markerState.startAllowed })
+        bind(endMarker, "采点终点", { onEndMarker(); applyMarkerButtons() }, allowed = { markerState.endAllowed })
         bind(save, "保存航线", onSave)
         bind(clear, "清空航点", onClear)
         bind(finish, "结束采点", onFinish)
         updateVelocityTargets(0f, 0f, 0f, 0f)
+    }
+
+    /** 起点未记录前终点不可用；任一已记录则本轮不再重复记录。状态由宿主持有，避免两套 UI 不同步。 */
+    private fun applyMarkerButtons() {
+        val base = collecting && !collectStopping && !waypointBlocked
+        startMarker.isEnabled = base && markerState.startAllowed
+        endMarker.isEnabled = base && markerState.endAllowed
     }
 
     fun setCollectionState(active: Boolean, stopping: Boolean, blocked: Boolean, status: String) {
@@ -76,7 +85,8 @@ class OperationWorkspaceController(
         collectPanel.visibility = if (active) View.VISIBLE else View.GONE
         collectStatus.text = if (stopping) "正在结束，等待机载确认…" else status
         collectStatus.setTextColor(if (stopping || blocked) 0xFFF4CE7C.toInt() else 0xFF5DE4AE.toInt())
-        listOf(record, startMarker, endMarker, save, clear, finish).forEach { it.isEnabled = active && !stopping && !blocked }
+        listOf(record, save, clear, finish).forEach { it.isEnabled = active && !stopping && !blocked }
+        applyMarkerButtons()
         finish.text = if (stopping) "正在结束…" else "结束采点"
     }
 

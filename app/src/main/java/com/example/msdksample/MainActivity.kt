@@ -21,6 +21,7 @@ import com.example.msdksample.logs.OperationLogDialog
 import com.example.msdksample.health.MotorTemperatureMonitor
 import com.example.msdksample.health.MotorTemperaturePolicy
 import com.example.msdksample.ui.FlightMenuController
+import com.example.msdksample.ui.MarkerUsageState
 import com.example.msdksample.ui.OperationWorkspaceController
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -128,6 +129,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var functionMenu: FlightMenuController
     private lateinit var operationWorkspace: OperationWorkspaceController
     private var collectionWorkspaceActive = false
+    /** 本轮采点内车顶起点/终点各只记录一次，起点必须先于终点。弹窗与主画面共用这一份状态。 */
+    private val collectMarkers = MarkerUsageState()
     private var collectDialog: AlertDialog? = null
     private var motorTemperatureMonitor: MotorTemperatureMonitor? = null
     private lateinit var liveStreamLayout: LinearLayout
@@ -331,9 +334,10 @@ class MainActivity : AppCompatActivity() {
                 }
             })
         operationWorkspace = OperationWorkspaceController(this,
+            markerState = collectMarkers,
             onRecord = { waypointCtrl.recordWaypoint() },
-            onStartMarker = { waypointCtrl.recordMarkedWaypoint(1) },
-            onEndMarker = { waypointCtrl.recordMarkedWaypoint(2) },
+            onStartMarker = { recordStartMarker() },
+            onEndMarker = { recordEndMarker() },
             onSave = { waypointCtrl.saveWaypoints() },
             onClear = { confirmClearWaypoints() },
             onFinish = { confirmFinishCollect() })
@@ -1696,6 +1700,29 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** 车顶起点：本轮只能记一次，起点已用则拒绝。 */
+    private fun recordStartMarker(): Boolean {
+        if (!collectMarkers.markStart()) {
+            showTransientStatus("本轮已记录车顶起点，不能重复标记")
+            return false
+        }
+        waypointCtrl.recordMarkedWaypoint(1)
+        return true
+    }
+
+    /** 车顶终点：必须已记录起点，且本轮只记一次。 */
+    private fun recordEndMarker(): Boolean {
+        if (!collectMarkers.markEnd()) {
+            showTransientStatus(
+                if (!collectMarkers.startUsed) "请先记录车顶起点，再标记车顶终点"
+                else "本轮已记录车顶终点，不能重复标记"
+            )
+            return false
+        }
+        waypointCtrl.recordMarkedWaypoint(2)
+        return true
+    }
+
     private fun renderCollectionWorkspace() {
         val active = modeController.isCollecting
         // 航点互斥锁已移除：isCommandBlocked 恒为 false，保留变量只为兼容既有 UI 装配。
@@ -1713,11 +1740,13 @@ class MainActivity : AppCompatActivity() {
         operationWorkspace.setCollectionState(active, stopping, blocked, status)
         if (active && !collectionWorkspaceActive) {
             collectionWorkspaceActive = true
+            collectMarkers.reset()
             collectDialog?.dismiss()
             functionMenu.close()
             OperationLogger.state("采点界面", "机载确认开始采点，已展开主画面操作区")
         } else if (!active && collectionWorkspaceActive) {
             collectionWorkspaceActive = false
+            collectMarkers.reset()
             OperationLogger.state("采点界面", "机载确认结束采点，已收起主画面操作区")
         }
     }
@@ -1980,11 +2009,15 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // 车顶起点/终点与主画面快捷面板共用 collectMarkers，保证两套 UI 的可用状态一致。
+        fun applyDialogMarkerButtons() {
+            val base = btnRecord.isEnabled && !modeController.collectStopPending
+            btnStartMarker.isEnabled = base && collectMarkers.startAllowed
+            btnEndMarker.isEnabled = base && collectMarkers.endAllowed
+        }
         modeController.onCollectStateChanged = { state ->
             updateUi(state)
             runOnUiThread {
-                btnStartMarker.isEnabled = btnRecord.isEnabled
-                btnEndMarker.isEnabled = btnRecord.isEnabled
                 if (waypointCtrl.isCommandBlocked) {
                     listOf(btnStart, btnRecord, btnStartMarker, btnEndMarker, btnSave, btnGen2D, btnGenPixel, btnStop,
                         btnApplyMap, btnApplyWpName).forEach { it.isEnabled = false }
@@ -1999,6 +2032,7 @@ class MainActivity : AppCompatActivity() {
                     btnApplyMap.isEnabled = !waypointCtrl.isCommandBlocked
                     btnApplyWpName.isEnabled = !waypointCtrl.isCommandBlocked
                 }
+                applyDialogMarkerButtons()
             }
         }
         modeController.onCollectStateChanged?.invoke(modeController.collectState)
@@ -2041,12 +2075,15 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnRecord.setLoggedClickListener { waypointCtrl.recordWaypoint() }
-        btnStartMarker.setLoggedClickListener { waypointCtrl.recordMarkedWaypoint(1) }
-        btnEndMarker.setLoggedClickListener { waypointCtrl.recordMarkedWaypoint(2) }
+        btnStartMarker.setLoggedClickListener {
+            if (recordStartMarker()) applyDialogMarkerButtons()
+        }
+        btnEndMarker.setLoggedClickListener {
+            if (recordEndMarker()) applyDialogMarkerButtons()
+        }
         btnSave.setLoggedClickListener { waypointCtrl.saveWaypoints() }
         btnGen2D.setLoggedClickListener { modeController.collectGen2D() }
         btnGenPixel.setLoggedClickListener { modeController.collectGenPixel() }
-
         btnStop.setLoggedClickListener {
             confirmFinishCollect()
         }
