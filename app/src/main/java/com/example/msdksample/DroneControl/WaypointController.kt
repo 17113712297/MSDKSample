@@ -35,7 +35,8 @@ class WaypointController {
 
     private val commandState = WaypointCommandState()
     var onStateChanged: (() -> Unit)? = null
-    val isCommandBlocked: Boolean get() = commandState.blocked
+    /** 航点指令不再互斥：界面层与 ModeController 的 blocked 判断统一走这里，恒为 false。 */
+    val isCommandBlocked: Boolean get() = false
     val statusMessage: String
         get() {
             val action = when (commandState.command) {
@@ -72,6 +73,7 @@ class WaypointController {
             return null
         }
         val token = commandState.begin(cmd.toInt() and 0xFF, SystemClock.elapsedRealtime())
+            ?: commandState.beginAfterRelease(cmd.toInt() and 0xFF, SystemClock.elapsedRealtime())
         if (token == null) {
             log(statusMessage)
             return null

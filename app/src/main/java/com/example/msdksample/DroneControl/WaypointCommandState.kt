@@ -29,6 +29,17 @@ class WaypointCommandState {
         return ++generation
     }
 
+    /** 不等待上一条回执，直接接管当前指令（航点互斥锁已被移除）。 */
+    fun beginAfterRelease(cmd: Int, now: Long): Long? {
+        require(cmd in 0x41..0x43)
+        command = cmd
+        result = Result.NONE
+        lateAck = false
+        phase = Phase.PREPARING
+        startedAt = now
+        return ++generation
+    }
+
     fun markSent(token: Long, now: Long): Boolean {
         if (token != generation || phase != Phase.PREPARING) return false
         phase = Phase.WAITING

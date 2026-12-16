@@ -1698,6 +1698,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderCollectionWorkspace() {
         val active = modeController.isCollecting
+        // 航点互斥锁已移除：isCommandBlocked 恒为 false，保留变量只为兼容既有 UI 装配。
         val blocked = waypointCtrl.isCommandBlocked
         val stopping = modeController.collectStopPending
         listOf(btnRecordWaypoint, btnSaveWaypoints, btnClearWaypoints).forEach { it.isEnabled = !blocked && !stopping }
