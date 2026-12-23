@@ -14,6 +14,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.MotionEvent
 import android.view.ViewConfiguration
+import android.view.WindowManager
 import android.graphics.Rect
 import android.text.InputType
 import com.example.msdksample.logs.OperationLogger
@@ -117,9 +118,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var gimbalText: TextView
     private lateinit var missionStatusText: TextView
     private lateinit var motorTemperatureText: TextView
-    private lateinit var gimbalPitchText: TextView
-    private lateinit var gimbalRollText: TextView
-    private lateinit var gimbalYawText: TextView
     private lateinit var transientStatusLayout: LinearLayout
     private lateinit var transientStatusText: TextView
     private var transientStatusHideRunnable: Runnable? = null
@@ -219,7 +217,6 @@ class MainActivity : AppCompatActivity() {
             pollYawRate()
             pollGimbal()
             pollRemainingFlightTime()
-            pollGimbalAttitude()
             pollHandler.postDelayed(this, POLL_INTERVAL)
         }
     }
@@ -785,31 +782,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 云台角度常驻显示：跟随当前相机源的云台姿态，500ms 刷新。
-     * 读不到时显示 "--"，不影响其它遥测。
-     */
-    private fun pollGimbalAttitude() {
-        try {
-            KeyManager.getInstance().getValue(
-                KeyTools.createKey(GimbalKey.KeyGimbalAttitude, currentCameraIndex),
-                object : CommonCallbacks.CompletionCallbackWithParam<Attitude> {
-                    override fun onSuccess(value: Attitude?) {
-                        value ?: return
-                        runOnUiThread {
-                            gimbalPitchText.text = "P %+.1f".format(value.pitch)
-                            gimbalRollText.text = "R %+.1f".format(value.roll)
-                            gimbalYawText.text = "Y %+.1f".format(value.yaw)
-                        }
-                    }
-
-                    override fun onFailure(error: IDJIError) = Unit
-                }
-            )
-        } catch (_: Exception) {
-        }
-    }
-
-    /**
      * 媒体传输瞬态提示：拉取 SD 卡 / 上传照片 / 上传视频期间显示，
      * 每来一条新消息就重置计时，最后一条消息之后 3 秒自动消失。
      */
@@ -1122,9 +1094,6 @@ class MainActivity : AppCompatActivity() {
         landingStatusText = findViewById(R.id.landingStatusText)
         gimbalText = findViewById(R.id.gimbalText)
         motorTemperatureText = findViewById(R.id.motorTemperatureText)
-        gimbalPitchText = findViewById(R.id.gimbalPitchText)
-        gimbalRollText = findViewById(R.id.gimbalRollText)
-        gimbalYawText = findViewById(R.id.gimbalYawText)
         transientStatusLayout = findViewById(R.id.transientStatusLayout)
         transientStatusText = findViewById(R.id.transientStatusText)
         liveStreamLayout = findViewById(R.id.liveStreamLayout)
@@ -2345,12 +2314,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 定时清理的输入区：天数 + 启用 + 取消，状态常驻显示在按钮下方。
+     * 定时清理的输入通过独立弹窗完成，状态常驻显示在按钮下方。
      *
      * 这里不关闭侧边面板，用户点完“启用”要能立刻看到下次执行时间。
      */
     private fun bindAutoClearControls() {
-        val etDays = findViewById<EditText>(R.id.etAutoClearDays)
         val btnApply = findViewById<Button>(R.id.btnAutoClearApply)
         val btnCancel = findViewById<Button>(R.id.btnAutoClearCancel)
 
@@ -2360,33 +2328,51 @@ class MainActivity : AppCompatActivity() {
                 showTransientStatus("媒体服务未就绪，请稍后再设置")
                 return@setLoggedClickListener
             }
-            val days = etDays.text.toString().trim().toIntOrNull()
-            if (days == null ||
-                days < MediaAutoClearScheduler.MIN_INTERVAL_DAYS ||
-                days > MediaAutoClearScheduler.MAX_INTERVAL_DAYS
-            ) {
-                showTransientStatus(
-                    "请输入 ${MediaAutoClearScheduler.MIN_INTERVAL_DAYS}-" +
-                        "${MediaAutoClearScheduler.MAX_INTERVAL_DAYS} 之间的天数"
-                )
-                return@setLoggedClickListener
+            val dialogView = layoutInflater.inflate(R.layout.dialog_auto_clear, null)
+            val etDays = dialogView.findViewById<EditText>(R.id.etAutoClearDays)
+            if (scheduler.intervalDays() > 0) {
+                etDays.setText(scheduler.intervalDays().toString())
+                etDays.selectAll()
             }
-            AlertDialog.Builder(this)
-                .setTitle("定时清理媒体文件")
-                .setMessage(
-                    "从现在起每 $days 天自动删除一次：\n" +
-                        "• 无人机 SD 卡上的全部视频和照片\n" +
-                        "• 遥控器本地缓存的视频、图片与待补传文件\n\n" +
-                        "删除后无法恢复。录像或上传进行中会自动顺延，不会打断作业。\n\n" +
-                        "确认启用？"
-                )
+            val dialog = AlertDialog.Builder(this)
+                .setTitle("定时清理间隔")
+                .setView(dialogView)
                 .setNegativeButton("取消", null)
-                .setPositiveButton("启用") { _, _ ->
-                    scheduler.schedule(days)
-                    OperationLogger.state("工具", "启用定时清理：每 $days 天一次")
-                    renderAutoClearStatus()
+                .setPositiveButton("下一步", null)
+                .create()
+            etDays.requestFocus()
+            dialog.window?.setSoftInputMode(
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
+                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            )
+            dialog.setOnShowListener {
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                    val days = etDays.text.toString().trim().toIntOrNull()
+                    if (days == null || days !in MediaAutoClearScheduler.MIN_INTERVAL_DAYS..MediaAutoClearScheduler.MAX_INTERVAL_DAYS) {
+                        etDays.error = "请输入 ${MediaAutoClearScheduler.MIN_INTERVAL_DAYS}-" +
+                            "${MediaAutoClearScheduler.MAX_INTERVAL_DAYS} 之间的天数"
+                        return@setOnClickListener
+                    }
+                    dialog.dismiss()
+                    AlertDialog.Builder(this)
+                        .setTitle("定时清理媒体文件")
+                        .setMessage(
+                            "从现在起每 $days 天自动删除一次：\n" +
+                                "• 无人机 SD 卡上的全部视频和照片\n" +
+                                "• 遥控器本地缓存的视频、图片与待补传文件\n\n" +
+                                "删除后无法恢复。录像或上传进行中会自动顺延，不会打断作业。\n\n" +
+                                "确认启用？"
+                        )
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("启用") { _, _ ->
+                            scheduler.schedule(days)
+                            OperationLogger.state("工具", "启用定时清理：每 $days 天一次")
+                            renderAutoClearStatus()
+                        }
+                        .show()
                 }
-                .show()
+            }
+            dialog.show()
         }
 
         btnCancel.setLoggedClickListener {

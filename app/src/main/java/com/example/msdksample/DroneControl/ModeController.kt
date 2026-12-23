@@ -111,16 +111,6 @@ class ModeController {
     var onCollectSessionChanged: (() -> Unit)? = null
     var onCruiseStateChanged: ((CruiseState) -> Unit)? = null
     var onCruiseStartFailed: (() -> Unit)? = null
-    private var pendingCruisePitch: Float? = null
-    private var pendingCruiseOverride = false
-    private var cruiseSetupStage = 0 // 0=idle, 1=waiting pitch ACK, 2=waiting policy ACK
-    private val cruiseSetupTimeout = Runnable {
-        if (cruiseSetupStage != 0) {
-            cruiseSetupStage = 0
-            report("❌ 巡航云台配置确认超时，未发送起飞指令")
-            onCruiseStartFailed?.invoke()
-        }
-    }
     var onSettingsStateChanged: ((SettingsState) -> Unit)? = null
     var onLogMessage: ((String) -> Unit)? = null
     var onFileListUpdated: (() -> Unit)? = null
@@ -422,13 +412,11 @@ class ModeController {
      * 触发 ROS 端 HTTP 发送起飞指令到状态机
      */
     fun cruiseStart(globalPitchOverride: Boolean = false, pitch: Float = -45f) {
-        if (cruiseSetupStage != 0) return
-        pendingCruisePitch = pitch
-        pendingCruiseOverride = globalPitchOverride
-        cruiseSetupStage = 1
-        mainHandler.postDelayed(cruiseSetupTimeout, 3000L)
+        // 云台配置照发，但不等机载 ACK，直接下发开始巡航
         cruiseSetGimbalPitch(pitch.toString())
-        report("正在确认巡航云台配置...")
+        DroneControlService.sendFrame(DroneCommProtocol.encodeCruisePitchPolicy(globalPitchOverride, pitch))
+        DroneControlService.sendFrame(DroneCommProtocol.encodeSimple(DroneCommProtocol.CMD_CRUISE_START))
+        report("开始巡航...")
     }
 
     /**
@@ -552,34 +540,6 @@ class ModeController {
         when (cmd) {
             DroneCommProtocol.CMD_AVOIDANCE_MODES -> {
                 if (avoidanceModes.onAck(success)) notifyAvoidanceModes()
-            }
-            DroneCommProtocol.CMD_CRUISE_SET_GIMBAL_PITCH -> {
-                if (cruiseSetupStage == 1) {
-                    mainHandler.removeCallbacks(cruiseSetupTimeout)
-                    if (success) {
-                        cruiseSetupStage = 2
-                        DroneControlService.sendFrame(DroneCommProtocol.encodeCruisePitchPolicy(
-                            pendingCruiseOverride, pendingCruisePitch ?: -45f))
-                        mainHandler.postDelayed(cruiseSetupTimeout, 3000L)
-                    } else {
-                        cruiseSetupStage = 0
-                        report("❌ 全局云台角度设置失败，未发送起飞指令")
-                        onCruiseStartFailed?.invoke()
-                    }
-                }
-            }
-            DroneCommProtocol.CMD_CRUISE_PITCH_POLICY -> {
-                if (cruiseSetupStage == 2) {
-                    mainHandler.removeCallbacks(cruiseSetupTimeout)
-                    cruiseSetupStage = 0
-                    if (success) {
-                        DroneControlService.sendFrame(DroneCommProtocol.encodeSimple(DroneCommProtocol.CMD_CRUISE_START))
-                        report("开始巡航...")
-                    } else {
-                        report("❌ 云台优先级设置失败，未发送起飞指令")
-                        onCruiseStartFailed?.invoke()
-                    }
-                }
             }
             DroneCommProtocol.CMD_MAPPING_START -> {
                 if (success) {
