@@ -172,6 +172,7 @@ object DroneCommProtocol {
     const val CMD_WP_ARRIVED: Byte = 0x79
     const val CMD_WP_ACTION_DONE: Byte = 0x7A
     const val CMD_AVOIDANCE_MODES: Byte = 0x7B
+    const val CMD_CRUISE_SPEED_CONFIG: Byte = 0x7C
     const val WP_ARRIVED_PAYLOAD_LEN = 4
 
     // ═══════════════════════════════════════════════════════

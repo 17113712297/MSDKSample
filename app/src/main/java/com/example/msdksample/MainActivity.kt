@@ -21,6 +21,7 @@ import com.example.msdksample.logs.OperationLogger
 import com.example.msdksample.logs.OperationLogDialog
 import com.example.msdksample.health.MotorTemperatureMonitor
 import com.example.msdksample.health.MotorTemperaturePolicy
+import com.example.msdksample.ui.CruiseSpeedPanel
 import com.example.msdksample.ui.FlightMenuController
 import com.example.msdksample.ui.MarkerUsageState
 import com.example.msdksample.ui.OperationWorkspaceController
@@ -2082,6 +2083,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showCruiseDialog() {
         val dialogView = layoutInflater.inflate(R.layout.dialog_cruise, null)
+        val speedPanel = CruiseSpeedPanel(dialogView.findViewById<LinearLayout>(R.id.cruiseSpeedPanel), modeController)
         dialogView.setTag(R.id.operation_log_scope, "巡航")
         val etServer = dialogView.findViewById<EditText>(R.id.etCruiseServer)
         val etGimbalPitch = dialogView.findViewById<EditText>(R.id.etCruiseGimbalPitch)
@@ -2266,6 +2268,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         dialog.setOnDismissListener {
+            speedPanel.close()
             modeController.onCruiseStartFailed = null
             modeController.onAvoidanceModesChanged = null
         }

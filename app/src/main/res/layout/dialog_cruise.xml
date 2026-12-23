@@ -225,6 +225,13 @@
         android:textColor="#CCCCCC"
         android:textSize="12sp" />
 
+    <!-- Persistent speed configuration; no change is sent on slider movement. -->
+    <LinearLayout
+        android:id="@+id/cruiseSpeedPanel"
+        android:orientation="vertical"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content" />
+
     <!-- 航线选择 -->
     <LinearLayout
         android:layout_width="match_parent"

@@ -495,9 +495,20 @@ class ModeController {
         report("正在重启 HTTP 服务...")
     }
 
+    // File-confirmed responses are correlated by request id, never by the generic transport ACK.
+    var onCruiseSpeedResponse: ((String) -> Unit)? = null
+    fun sendCruiseSpeedRequest(request: String) {
+        DroneControlService.sendFrame(DroneCommProtocol.encodePayload(
+            DroneCommProtocol.CMD_CRUISE_SPEED_CONFIG, request.toByteArray(Charsets.US_ASCII)))
+    }
+
     fun onSettingsResponsePayload(payload: ByteArray) {
         val raw = String(payload, Charsets.UTF_8)
         Log.i(TAG, "onSettingsResponsePayload: $raw")
+        if (raw.startsWith("cruise_speeds=")) {
+            onCruiseSpeedResponse?.invoke(raw)
+            return
+        }
         if (raw.startsWith("avoidance_modes=")) {
             if (avoidanceModes.onResponse(raw)) notifyAvoidanceModes()
             return
@@ -668,6 +679,7 @@ class ModeController {
         onFileListPageState = null
         onSettingsResponse = null
         onAvoidanceModesChanged = null
+        onCruiseSpeedResponse = null
     }
 
     private fun report(message: String) {
