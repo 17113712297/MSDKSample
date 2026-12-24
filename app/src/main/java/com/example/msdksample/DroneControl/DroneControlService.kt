@@ -165,6 +165,7 @@ class DroneControlService : Service() {
     }
 
     override fun onDestroy() {
+        mainHandler.post { com.example.msdksample.ui.ObstacleNoticeFeed.disconnected() }
         super.onDestroy()
         onPrepareVisualLanding = null
         unregisterPayloadListener()
@@ -368,6 +369,11 @@ class DroneControlService : Service() {
 
             // ── 任务状态上报（机载状态机 → RC） ──────────────
             // 周期上报，无需 ACK；只用来驱动 UI 与按钮置灰
+            DroneCommProtocol.CMD_OBSTACLE_NOTICE -> {
+                val payload=frame.payload.copyOf()
+                mainHandler.post { com.example.msdksample.ui.ObstacleNoticeFeed.receive(payload) }
+            }
+
             DroneCommProtocol.CMD_MISSION_STATE -> {
                 val p = DroneCommProtocol.parseMissionStatePayload(frame.payload)
                 if (p == null) {

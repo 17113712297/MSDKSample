@@ -70,6 +70,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
+    private val obstacleNoticePopup by lazy { com.example.msdksample.ui.ObstacleNoticePopup(this) }
 
     companion object {
         const val TAG = "DBG_CAM"
@@ -522,6 +523,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        obstacleNoticePopup.showWhileForeground()
         motorTemperatureMonitor?.start()
         // 从权限弹窗/后台回来时补一次视频源（权限确认晚于 Activity 创建的情况）
         ensureFpvSource("resume")
@@ -561,6 +563,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        obstacleNoticePopup.hideWhileBackground()
         OperationLogger.state("界面", "主飞行页面退出前台")
         motorTemperatureMonitor?.stop()
         if (::landingController.isInitialized) landingController.stopMission("界面退出前台，中止视觉降落")
