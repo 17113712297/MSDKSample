@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import com.example.msdksample.logs.OperationLogger
 import com.example.msdksample.logs.OperationCommandNames
@@ -165,7 +166,10 @@ class DroneControlService : Service() {
     }
 
     override fun onDestroy() {
-        mainHandler.post { com.example.msdksample.ui.ObstacleNoticeFeed.disconnected() }
+        mainHandler.post {
+            missionController?.returnBudget?.invalidate()
+            com.example.msdksample.ui.ObstacleNoticeFeed.disconnected()
+        }
         super.onDestroy()
         onPrepareVisualLanding = null
         unregisterPayloadListener()
@@ -369,6 +373,11 @@ class DroneControlService : Service() {
 
             // ── 任务状态上报（机载状态机 → RC） ──────────────
             // 周期上报，无需 ACK；只用来驱动 UI 与按钮置灰
+            DroneCommProtocol.CMD_RETURN_BUDGET -> {
+                val payload=frame.payload.copyOf()
+                val receivedAt=SystemClock.elapsedRealtime()
+                mainHandler.post { missionController?.returnBudget?.receive(payload,receivedAt) }
+            }
             DroneCommProtocol.CMD_OBSTACLE_NOTICE -> {
                 val payload=frame.payload.copyOf()
                 mainHandler.post { com.example.msdksample.ui.ObstacleNoticeFeed.receive(payload) }

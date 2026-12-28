@@ -2,6 +2,7 @@ package com.example.msdksample
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import com.example.msdksample.logs.OperationLogger
 
@@ -29,6 +30,7 @@ class MissionController {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    val returnBudget = ReturnBudgetState()
 
     @Volatile
     var state: Int = DroneCommProtocol.MissionState.UNKNOWN
@@ -121,7 +123,11 @@ class MissionController {
             Log.i(TAG, "state -> ${DroneCommProtocol.MissionState.name(newState)} ($index/$total)")
             OperationLogger.state("机载任务", "状态：${DroneCommProtocol.MissionState.name(newState)}，航点=$index/$total")
         }
-        mainHandler.post { onStateChanged?.invoke(newState, index, total) }
+        val receivedAt=SystemClock.elapsedRealtime()
+        mainHandler.post {
+            returnBudget.observeMission(newState, receivedAt)
+            onStateChanged?.invoke(newState, index, total)
+        }
     }
 
     private fun log(msg: String) {

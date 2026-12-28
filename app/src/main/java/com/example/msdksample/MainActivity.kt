@@ -39,6 +39,7 @@ import com.example.msdksample.devicereport.DeviceStatusReportManager
 import com.example.msdksample.transfer.MediaAutoClearScheduler
 import com.example.msdksample.transfer.VideoTransferManager
 import dji.sdk.keyvalue.key.CameraKey
+import dji.sdk.keyvalue.key.BatteryKey
 import dji.sdk.keyvalue.key.DJIKey
 import dji.sdk.keyvalue.key.FlightControllerKey
 import dji.sdk.keyvalue.key.GimbalKey
@@ -109,6 +110,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnMissionResume: Button
     private lateinit var btnMissionReturn: Button
     private val missionCtrl = MissionController()
+    private var rthDialog: AlertDialog? = null
+    private var rthRequestAt=0L
+    private var rthSampleRequestAt=0L
+    @Volatile private var rthUiActive=false
 
     private lateinit var xSpeedText: TextView
     private lateinit var ySpeedText: TextView
@@ -523,6 +528,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        rthUiActive=true
         obstacleNoticePopup.showWhileForeground()
         motorTemperatureMonitor?.start()
         // 从权限弹窗/后台回来时补一次视频源（权限确认晚于 Activity 创建的情况）
@@ -563,6 +569,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        rthUiActive=false
+        rthSampleRequestAt=SystemClock.elapsedRealtime()
+        rthDialog?.dismiss()
+        missionCtrl.returnBudget.invalidate()
         obstacleNoticePopup.hideWhileBackground()
         OperationLogger.state("界面", "主飞行页面退出前台")
         motorTemperatureMonitor?.stop()
@@ -765,11 +775,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun pollRemainingFlightTime() {
+        val requestedAt=SystemClock.elapsedRealtime()
         try {
             KeyManager.getInstance().getValue(
                 KeyTools.createKey(FlightControllerKey.KeyLowBatteryRTHInfo),
                 object : CommonCallbacks.CompletionCallbackWithParam<LowBatteryRTHInfo> {
                     override fun onSuccess(value: LowBatteryRTHInfo?) {
+                        runOnUiThread { sampleReturnBattery(value,requestedAt) }
                         value ?: return
                         val sec = value.remainingFlightTime
                         runOnUiThread {
@@ -778,10 +790,11 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
 
-                    override fun onFailure(error: IDJIError) = Unit
+                    override fun onFailure(error: IDJIError) { runOnUiThread { sampleReturnBattery(null,requestedAt) } }
                 }
             )
         } catch (_: Exception) {
+            sampleReturnBattery(null,requestedAt)
         }
     }
 
@@ -1335,9 +1348,124 @@ class MainActivity : AppCompatActivity() {
     // ═══════════════════════════════════════════════════════
     // ★ 任务控制：暂停 / 继续 / 返航
     // ═══════════════════════════════════════════════════════
+    // Polls actual aircraft battery, never the remote controller's battery or a
+    // default zero. SDK landing reserve is separate from the indoor path model.
+    private fun sampleReturnBattery(value: LowBatteryRTHInfo?, requestedAt: Long) {
+        val issueAt=SystemClock.elapsedRealtime()
+        if (!rthUiActive || issueAt<requestedAt || issueAt-requestedAt>1500L ||
+            requestedAt<rthSampleRequestAt) return
+        rthSampleRequestAt=requestedAt
+        val landing=value?.batteryPercentNeededToLand
+        val protection=when(value?.lowBatteryRTHStatus?.name) {
+            "IDLE" -> ReturnBudgetState.Protection.IDLE
+            "COUNTING_DOWN", "EXECUTED", "CANCELLED" -> ReturnBudgetState.Protection.ACTIVE
+            else -> ReturnBudgetState.Protection.UNKNOWN
+        }
+        fun record(pct: Int?) {
+            runOnUiThread {
+                val now=SystemClock.elapsedRealtime()
+                if (!rthUiActive || requestedAt!=rthSampleRequestAt || now-requestedAt>1500L) return@runOnUiThread
+                val connected=runCatching { KeyManager.getInstance().getValue(KeyTools.createKey(ProductKey.KeyConnection))==true }.getOrDefault(false)
+                missionCtrl.returnBudget.observeBattery(now,pct,landing,protection,connected)
+            }
+        }
+        try {
+            KeyManager.getInstance().getValue(
+                KeyTools.createKey(BatteryKey.KeyChargeRemainingInPercent),
+                object : CommonCallbacks.CompletionCallbackWithParam<Int> {
+                    override fun onSuccess(value: Int?) { record(value) }
+                    override fun onFailure(error: IDJIError) { record(null) }
+                })
+        } catch (_: Exception) { record(null) }
+    }
+
+    private fun returnBudgetMessage(d: ReturnBudgetState.Decision): String {
+        val details=mutableListOf<String>()
+        d.route?.let { r ->
+            details.add(String.format(Locale.CHINA,"执行航线总长 %.1f m · 航线进度 %.1f m · 未飞 %.1f m",r.totalMm/1000.0,r.progressMm/1000.0,r.remainingMm/1000.0))
+            if (r.qualified) details.add(String.format(Locale.CHINA,"预计逆航线返程 %.1f m",r.returnMm/1000.0))
+        }
+        if (d.startPct!=null) details.add("任务起始电量 ${d.startPct}%")
+        if (d.currentPct!=null) details.add("当前电量 ${d.currentPct}%")
+        if (d.neededPct!=null) {
+            details.add(String.format(Locale.CHINA,"预计所需含预留 %.0f%%",d.neededPct))
+            details.add("预留包含一份已观测往程耗电（用于转向、悬停等不确定性）及飞控估算降落电量；不是实测返程能耗模型。")
+        }
+        details.add("仅为保守估算，不保证安全返航；以飞控低电量保护和实际状态为准。")
+        return details.joinToString("\n")
+    }
+
+    private fun handleReturnBudgetClick() {
+        if (!rthUiActive || !missionCtrl.canReturn) return
+        if (rthDialog?.isShowing==true) return
+        val now=SystemClock.elapsedRealtime()
+        if (rthRequestAt>0L && now-rthRequestAt<5000L) {
+            Toast.makeText(this,"返航请求已发起，等待机载状态确认",Toast.LENGTH_SHORT).show()
+            return
+        }
+        val budget=missionCtrl.returnBudget
+        val decision=budget.estimate(now)
+        val guard=budget.guard()
+        fun issue(automatic: Boolean) {
+            val latest=budget.estimate(SystemClock.elapsedRealtime())
+            val connection=runCatching { KeyManager.getInstance().getValue(KeyTools.createKey(ProductKey.KeyConnection)) }.getOrNull()
+            if (connection==false || (automatic && connection!=true) || !rthUiActive || !missionCtrl.canReturn || missionCtrl.state!=guard.mission ||
+                !budget.sameGuard(guard) || latest.kind==ReturnBudgetState.Kind.PROTECTED ||
+                (automatic && latest.kind!=ReturnBudgetState.Kind.SUFFICIENT) ||
+                (!automatic && decision.kind!=ReturnBudgetState.Kind.UNKNOWN && latest.kind==ReturnBudgetState.Kind.UNKNOWN)) {
+                Toast.makeText(this,"任务、电量或数据已变化，请重新点击返航核查",Toast.LENGTH_LONG).show()
+                return
+            }
+            val t=SystemClock.elapsedRealtime()
+            if (rthRequestAt>0L && t-rthRequestAt<5000L) return
+            rthRequestAt=t
+            OperationLogger.operation("确认返航（电量估算：${latest.kind}）")
+            // The original method and both existing controller gates remain the
+            // only route to this operator-requested action.
+            missionCtrl.goReturn()
+            if (automatic) showRthDialog(AlertDialog.Builder(this)
+                .setTitle("预计电量充足")
+                .setMessage(returnBudgetMessage(latest)+"\n已发起原返航请求，等待机载状态确认。")
+                .setPositiveButton("知道了",null).create())
+            else showTransientStatus("已发起返航请求，等待机载状态确认")
+        }
+
+        when (decision.kind) {
+            ReturnBudgetState.Kind.SUFFICIENT -> issue(true)
+            ReturnBudgetState.Kind.PROTECTED -> showRthDialog(AlertDialog.Builder(this)
+                .setTitle("飞控低电量保护提示")
+                .setMessage("飞控已报告低电量保护，请按飞控提示处理。此弹窗不会覆盖飞控保护。\n"+returnBudgetMessage(decision))
+                .setPositiveButton("知道了",null).create())
+            ReturnBudgetState.Kind.INSUFFICIENT, ReturnBudgetState.Kind.UNKNOWN -> {
+                val title=if (decision.kind==ReturnBudgetState.Kind.INSUFFICIENT)
+                    "预计电量不足以返航" else "无法可靠估算电量"
+                showRthDialog(AlertDialog.Builder(this)
+                    .setTitle(title)
+                    .setMessage(returnBudgetMessage(decision)+"\n是否使用原返航功能？")
+                    .setPositiveButton("继续返航") { _, _ -> issue(false) }
+                    .setNegativeButton("不返航") { _, _ -> OperationLogger.operation("取消返航") }
+                    .create())
+            }
+        }
+    }
+
+    private fun showRthDialog(dialog: AlertDialog) {
+        rthDialog=dialog
+        dialog.setOnDismissListener { if (rthDialog===dialog) rthDialog=null }
+        dialog.show()
+    }
+
     private fun setupMissionButtons() {
         missionCtrl.onStateChanged = { state, index, total ->
-            runOnUiThread { renderMissionState() }
+            runOnUiThread {
+                renderMissionState()
+                if (!missionCtrl.canReturn) rthDialog?.dismiss()
+                if (state==DroneCommProtocol.MissionState.RETURN && rthRequestAt>0L) {
+                    rthRequestAt=0L
+                    rthDialog?.dismiss()
+                    showTransientStatus("已收到机载返航状态，正在返航")
+                }
+            }
         }
         missionCtrl.onLogMessage = { msg ->
             runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() }
@@ -1351,15 +1479,7 @@ class MainActivity : AppCompatActivity() {
             missionCtrl.resume()
         }
 
-        btnMissionReturn.setLoggedClickListener {
-            // 返航会一路退回起点，属于不可逆任务变更，加一次确认
-            AlertDialog.Builder(this)
-                .setTitle("确认返航")
-                .setMessage("将沿已飞过的航点反向退回第一个航点，随后自动进入视觉降落。")
-                .setPositiveButton("返航") { _, _ -> OperationLogger.operation("确认返航"); missionCtrl.goReturn() }
-                .setNegativeButton("取消") { _, _ -> OperationLogger.operation("取消返航") }
-                .show()
-        }
+        btnMissionReturn.setLoggedClickListener { handleReturnBudgetClick() }
 
         // 初始状态未知：三个按钮全部可用，等机载首帧状态上报后再按状态置灰
         renderMissionState()
