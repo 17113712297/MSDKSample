@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.content.res.ColorStateList
 import android.os.Build
 import android.os.Bundle
+import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -112,6 +113,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnMissionReturn: Button
     private val missionCtrl = MissionController()
     private var rthDialog: AlertDialog? = null
+    private var rthAudio: MediaPlayer? = null
     private var rthRequestAt=0L
     private var rthSampleRequestAt=0L
     @Volatile private var rthUiActive=false
@@ -571,6 +573,8 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         rthUiActive=false
+        rthAudio?.release()
+        rthAudio=null
         rthSampleRequestAt=SystemClock.elapsedRealtime()
         rthDialog?.dismiss()
         missionCtrl.returnBudget.invalidate()
@@ -1390,9 +1394,7 @@ class MainActivity : AppCompatActivity() {
         if (d.currentPct!=null) details.add("当前电量 ${d.currentPct}%")
         if (d.neededPct!=null) {
             details.add(String.format(Locale.CHINA,"预计所需含预留 %.0f%%",d.neededPct))
-            details.add("预留包含一份已观测往程耗电（用于转向、悬停等不确定性）及飞控估算降落电量；不是实测返程能耗模型。")
         }
-        details.add("仅为保守估算，不保证安全返航；以飞控低电量保护和实际状态为准。")
         return details.joinToString("\n")
     }
 
@@ -1424,7 +1426,7 @@ class MainActivity : AppCompatActivity() {
             // The original method and both existing controller gates remain the
             // only route to this operator-requested action.
             missionCtrl.goReturn()
-            if (automatic) showRthDialog(AlertDialog.Builder(this)
+            if (automatic) showRthDialog(decision.kind, AlertDialog.Builder(this)
                 .setTitle("预计电量充足")
                 .setMessage(returnBudgetMessage(latest)+"\n已发起原返航请求，等待机载状态确认。")
                 .setPositiveButton("知道了",null).create())
@@ -1433,14 +1435,14 @@ class MainActivity : AppCompatActivity() {
 
         when (decision.kind) {
             ReturnBudgetState.Kind.SUFFICIENT -> issue(true)
-            ReturnBudgetState.Kind.PROTECTED -> showRthDialog(AlertDialog.Builder(this)
+            ReturnBudgetState.Kind.PROTECTED -> showRthDialog(decision.kind, AlertDialog.Builder(this)
                 .setTitle("飞控低电量保护提示")
                 .setMessage("飞控已报告低电量保护，请按飞控提示处理。此弹窗不会覆盖飞控保护。\n"+returnBudgetMessage(decision))
                 .setPositiveButton("知道了",null).create())
             ReturnBudgetState.Kind.INSUFFICIENT, ReturnBudgetState.Kind.UNKNOWN -> {
                 val title=if (decision.kind==ReturnBudgetState.Kind.INSUFFICIENT)
                     "预计电量不足以返航" else "无法可靠估算电量"
-                showRthDialog(AlertDialog.Builder(this)
+                showRthDialog(decision.kind, AlertDialog.Builder(this)
                     .setTitle(title)
                     .setMessage(returnBudgetMessage(decision)+"\n是否使用原返航功能？")
                     .setPositiveButton("继续返航") { _, _ -> issue(false) }
@@ -1450,10 +1452,34 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showRthDialog(dialog: AlertDialog) {
+    private fun showRthDialog(kind: ReturnBudgetState.Kind, dialog: AlertDialog) {
         rthDialog=dialog
         dialog.setOnDismissListener { if (rthDialog===dialog) rthDialog=null }
         dialog.show()
+        val sound = when (kind) {
+            ReturnBudgetState.Kind.SUFFICIENT -> R.raw.rth_sufficient
+            ReturnBudgetState.Kind.INSUFFICIENT -> R.raw.rth_insufficient
+            ReturnBudgetState.Kind.UNKNOWN -> R.raw.rth_unknown
+            ReturnBudgetState.Kind.PROTECTED -> R.raw.rth_protected
+        }
+        // 机载确认可能立即关闭弹窗，允许本次播报播放完毕。
+        rthAudio?.release()
+        rthAudio = null
+        try {
+            val player = MediaPlayer.create(this, sound) ?: return
+            rthAudio = player
+            player.setOnCompletionListener {
+                if (rthAudio === it) {
+                    rthAudio = null
+                    it.release()
+                }
+            }
+            player.start()
+        } catch (e: RuntimeException) {
+            rthAudio?.release()
+            rthAudio = null
+            Log.w(TAG, "无法播放返航电量提示", e)
+        }
     }
 
     private fun setupMissionButtons() {

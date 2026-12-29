@@ -9,14 +9,14 @@ class ReturnBudgetStateTest {
                       done: Long=10000, reverse: Long=10000) =
         "1|$task|$run|1|$seq|$flags|$total|$done|$reverse".toByteArray(Charsets.US_ASCII)
 
-    private fun ready(current: Int): ReturnBudgetState {
+    private fun ready(current: Int, start: Int=100): ReturnBudgetState {
         val s=ReturnBudgetState()
         s.observeMission(1,1000)
-        s.observeBattery(1000,100,5,ReturnBudgetState.Protection.IDLE,true)
+        s.observeBattery(1000,start,5,ReturnBudgetState.Protection.IDLE,true)
         s.observeMission(2,2000)
-        s.observeBattery(2000,99,5,ReturnBudgetState.Protection.IDLE,true)
+        s.observeBattery(2000,start-1,5,ReturnBudgetState.Protection.IDLE,true)
         s.observeMission(3,3000)
-        s.observeBattery(3000,97,5,ReturnBudgetState.Protection.IDLE,true)
+        s.observeBattery(3000,start-3,5,ReturnBudgetState.Protection.IDLE,true)
         s.receive(frame(1,flags=7,done=0,reverse=0),3001)
         s.observeMission(5,4000)
         s.receive(frame(2),4001)
@@ -35,11 +35,22 @@ class ReturnBudgetStateTest {
         val s=ready(90)
         assertEquals(ReturnBudgetState.Kind.UNKNOWN,s.estimate(8000).kind)
     }
-    @Test fun fullObservedExpenditureIsExplicitExtraReserve() {
-        val d=ready(90).estimate(4002)
-        // Ten observed percentage points plus one quantization point, two
-        // copies of that estimate (actual return estimate + contingency), SDK landing 5.
-        assertEquals(27.0,d.neededPct!!,0.0)
+    @Test fun fixedReserveDoesNotScaleWithDistanceOrLandingEstimate() {
+        val s=ready(90)
+        assertEquals(20.0,s.estimate(4002).neededPct!!,0.0)
+        s.receive(frame(3,reverse=15000),4003)
+        s.observeBattery(4004,90,8,ReturnBudgetState.Protection.IDLE,true)
+        assertEquals(20.0,s.estimate(4005).neededPct!!,0.0)
+    }
+    @Test fun equalityIsInsufficientAndOnePointAboveIsSufficient() {
+        val equal=ready(55).estimate(4002)
+        assertEquals(55.0,equal.neededPct!!,0.0)
+        assertEquals(ReturnBudgetState.Kind.INSUFFICIENT,equal.kind)
+        assertEquals(ReturnBudgetState.Kind.INSUFFICIENT,ready(54).estimate(4002).kind)
+        assertEquals(ReturnBudgetState.Kind.SUFFICIENT,ready(55,start=99).estimate(4002).kind)
+        val s=ready(55)
+        s.observeBattery(4003,55,5,ReturnBudgetState.Protection.ACTIVE,true)
+        assertEquals(ReturnBudgetState.Kind.PROTECTED,s.estimate(4004).kind)
     }
     @Test fun noLandingBudgetOrMissingProtectionIsUnknown() {
         val s=ready(90)

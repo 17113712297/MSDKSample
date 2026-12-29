@@ -1,8 +1,5 @@
 package com.example.msdksample
 
-import kotlin.math.ceil
-import kotlin.math.max
-
 /**
  * Advisory indoor route budget only. No motion method or SDK dependency.
  * Positive result requires same-flight baseline, fresh route and aircraft data,
@@ -149,16 +146,9 @@ class ReturnBudgetState {
         if (mission != 5 || !fresh(missionAt,now) || r==null || !r.qualified || !r.paused ||
             pct==null || start==null || start-pct<2 || r.progressMm<1000L ||
             land==null || protection!=Protection.IDLE) return Decision(Kind.UNKNOWN,r,pct,start)
-        // Conservative heuristic, NOT a calibrated endurance model. Assume at
-        // least one full observed outward expenditure for the reverse route,
-        // scale up if the return geometry is longer, and reserve one additional
-        // observed expenditure for uncertain turns/holds plus SDK landing.
-        // One percentage point protects against integer SOC quantization.
-        val observed=(start-pct+1).toDouble()
-        val travel=ceil(observed * max(1.0,r.returnMm.toDouble()/r.progressMm.toDouble()))
-        val needed=travel+observed+land
-        if (!needed.isFinite()) return Decision(Kind.UNKNOWN,r,pct,start)
-        return Decision(if (pct-1>needed) Kind.SUFFICIENT else Kind.INSUFFICIENT,r,pct,start,needed)
+        // Fixed ten percentage points of reserve. Landing telemetry is only a validity check.
+        val needed=(start-pct+10).toDouble()
+        return Decision(if (pct>needed) Kind.SUFFICIENT else Kind.INSUFFICIENT,r,pct,start,needed)
     }
 
     companion object {
