@@ -22,6 +22,7 @@ import com.example.msdksample.logs.OperationLogDialog
 import com.example.msdksample.health.MotorTemperatureMonitor
 import com.example.msdksample.health.MotorTemperaturePolicy
 import com.example.msdksample.ui.CruiseSpeedPanel
+import com.example.msdksample.ui.LidarRecordingPanel
 import com.example.msdksample.ui.FlightMenuController
 import com.example.msdksample.ui.MarkerUsageState
 import com.example.msdksample.ui.OperationWorkspaceController
@@ -2010,6 +2011,17 @@ class MainActivity : AppCompatActivity() {
             "第 ${s.pageStart + 1}–${s.pageStart + s.items.size} 条"
     }
 
+    private fun showModeDialog(dialog: AlertDialog) {
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            decorView.setPadding(0, 0, 0, 0)
+            val metrics = resources.displayMetrics
+            val width = (380 * metrics.density).toInt().coerceAtMost(metrics.widthPixels)
+            setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+    }
+
     private fun showCollectDialog() {
         val dialogView = layoutInflater.inflate(R.layout.dialog_collect, null)
         dialogView.setTag(R.id.operation_log_scope, "采点")
@@ -2205,11 +2217,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        dialog.show()
+        showModeDialog(dialog)
     }
 
     private fun showCruiseDialog() {
         val dialogView = layoutInflater.inflate(R.layout.dialog_cruise, null)
+        val lidarPanel = LidarRecordingPanel(dialogView, modeController)
         val speedPanel = CruiseSpeedPanel(dialogView.findViewById<LinearLayout>(R.id.cruiseSpeedPanel), modeController)
         dialogView.setTag(R.id.operation_log_scope, "巡航")
         val etServer = dialogView.findViewById<EditText>(R.id.etCruiseServer)
@@ -2395,12 +2408,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         dialog.setOnDismissListener {
+            lidarPanel.close()
             speedPanel.close()
             modeController.onCruiseStartFailed = null
             modeController.onAvoidanceModesChanged = null
         }
 
-        dialog.show()
+        showModeDialog(dialog)
     }
 
     /**

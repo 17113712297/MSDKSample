@@ -523,6 +523,11 @@ class ModeController {
     }
 
     // File-confirmed responses are correlated by request id, never by the generic transport ACK.
+    var onLidarResponse: ((String) -> Unit)? = null
+    fun sendLidarRequest(id: Long, action: String) {
+        DroneControlService.sendFrame(DroneCommProtocol.encodeLidarRecord(id, action))
+    }
+
     var onCruiseSpeedResponse: ((String) -> Unit)? = null
     fun sendCruiseSpeedRequest(request: String) {
         DroneControlService.sendFrame(DroneCommProtocol.encodePayload(
@@ -532,6 +537,10 @@ class ModeController {
     fun onSettingsResponsePayload(payload: ByteArray) {
         val raw = String(payload, Charsets.UTF_8)
         Log.i(TAG, "onSettingsResponsePayload: $raw")
+        if (raw.startsWith("bag=")) {
+            onLidarResponse?.invoke(raw)
+            return
+        }
         if (raw.startsWith("cruise_speeds=")) {
             onCruiseSpeedResponse?.invoke(raw)
             return
@@ -696,6 +705,7 @@ class ModeController {
         onFileListPageState = null
         onSettingsResponse = null
         onAvoidanceModesChanged = null
+        onLidarResponse = null
         onCruiseSpeedResponse = null
     }
 

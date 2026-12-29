@@ -172,6 +172,7 @@ object DroneCommProtocol {
     const val CMD_WP_ARRIVED: Byte = 0x79
     const val CMD_WP_ACTION_DONE: Byte = 0x7A
     const val CMD_AVOIDANCE_MODES: Byte = 0x7B
+    const val CMD_LIDAR_RECORD: Byte = 0x7D
     const val CMD_CRUISE_SPEED_CONFIG: Byte = 0x7C
     const val WP_ARRIVED_PAYLOAD_LEN = 4
 
@@ -432,6 +433,12 @@ object DroneCommProtocol {
      * 编码带载荷帧 → [0xAA | cmd | payload.len | payload... | XOR]
      * 与 Jetson 侧 drone_comm::encode_payload 字节级一致。
      */
+    fun encodeLidarRecord(id: Long, action: String): ByteArray {
+        val bytes = "$id|$action".toByteArray(Charsets.UTF_8)
+        require(bytes.size <= 251)
+        return encodePayload(CMD_LIDAR_RECORD, bytes)
+    }
+
     fun encodePayload(cmd: Byte, payload: ByteArray): ByteArray {
         val buf = ByteArray(4 + payload.size)
         buf[0] = FRAME_HEADER
