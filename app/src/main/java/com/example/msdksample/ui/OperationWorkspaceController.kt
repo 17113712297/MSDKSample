@@ -78,14 +78,15 @@ class OperationWorkspaceController(
         endMarker.isEnabled = base && markerState.endAllowed
     }
 
-    fun setCollectionState(active: Boolean, stopping: Boolean, blocked: Boolean, status: String) {
+    fun setCollectionState(active: Boolean, stopping: Boolean, blocked: Boolean, canFinish: Boolean, status: String) {
         collecting = active
         collectStopping = stopping
         waypointBlocked = blocked
         collectPanel.visibility = if (active) View.VISIBLE else View.GONE
         collectStatus.text = if (stopping) "正在结束，等待机载确认…" else status
         collectStatus.setTextColor(if (stopping || blocked) 0xFFF4CE7C.toInt() else 0xFF5DE4AE.toInt())
-        listOf(record, save, clear, finish).forEach { it.isEnabled = active && !stopping && !blocked }
+        listOf(record, save, clear).forEach { it.isEnabled = active && !stopping && !blocked }
+        finish.isEnabled = canFinish && !blocked
         applyMarkerButtons()
         finish.text = if (stopping) "正在结束…" else "结束采点"
     }

@@ -83,6 +83,29 @@ class ModeController {
         }
     val isCollecting: Boolean get() = collectSession.isCollecting
     val collectStopPending: Boolean get() = collectSession.stopPending
+    val canFinishCollect get() = collectSession.canFinish
+    val canGeneratePixels get() = collectSession.canGeneratePixels
+    val generating get() = collectSession.generating
+    private val generationTimeout = Runnable {
+        collectSession.failGeneration()
+        notifyCollectSession()
+        report("等待生成结果超时，请检查连接后重试")
+    }
+
+    fun invalidateCollectFiles() {
+        if (!isCollecting || collectStopPending) return
+        mainHandler.removeCallbacks(generationTimeout)
+        collectSession.invalidateGenerated()
+        notifyCollectSession()
+    }
+
+    private fun beginGeneration(next: CollectSessionState.Phase): Boolean {
+        if (!collectSession.beginGeneration(next)) return false
+        mainHandler.postDelayed(generationTimeout, 180_000L)
+        notifyCollectSession()
+        return true
+    }
+
     private val collectStopTimeoutRunnable = Runnable {
         if (collectSession.expireStop(SystemClock.elapsedRealtime())) {
             report("⚠️ 等待结束采点确认超时，采点状态仍保留；请检查连接后重试结束")
@@ -297,6 +320,7 @@ class ModeController {
      * payload = 地图 PCD 文件名，如 "A-B-A-B 833.pcd"
      */
     fun collectSetMap(mapFileName: String) {
+        invalidateCollectFiles()
         val payload = mapFileName.toByteArray(Charsets.UTF_8)
         val frame = DroneCommProtocol.encodePayload(DroneCommProtocol.CMD_COLLECT_SET_MAP, payload)
         DroneControlService.sendFrame(frame)
@@ -309,6 +333,7 @@ class ModeController {
      * payload = 文件名，如 "waypoints.yaml"
      */
     fun collectSetWpName(filename: String) {
+        invalidateCollectFiles()
         val payload = filename.toByteArray(Charsets.UTF_8)
         val frame = DroneCommProtocol.encodePayload(DroneCommProtocol.CMD_COLLECT_SET_WP_NAME, payload)
         DroneControlService.sendFrame(frame)
@@ -336,6 +361,7 @@ class ModeController {
      * 运行 pcd_to_2d.py
      */
     fun collectGen2D() {
+        if (!beginGeneration(CollectSessionState.Phase.MAP_2D_DONE)) return
         val frame = DroneCommProtocol.encodeSimple(DroneCommProtocol.CMD_COLLECT_GEN_2D)
         DroneControlService.sendFrame(frame)
         Log.i(TAG, "collectGen2D")
@@ -347,6 +373,7 @@ class ModeController {
      * 运行 odometry_to_pixel_offline.py
      */
     fun collectGenPixel() {
+        if (!beginGeneration(CollectSessionState.Phase.PIXEL_DONE)) return
         val frame = DroneCommProtocol.encodeSimple(DroneCommProtocol.CMD_COLLECT_GEN_PIXEL)
         DroneControlService.sendFrame(frame)
         Log.i(TAG, "collectGenPixel")
@@ -590,25 +617,15 @@ class ModeController {
                     report("❌ 启动采点失败")
                 }
             }
-            DroneCommProtocol.CMD_COLLECT_GEN_2D -> {
-                if (success) {
-                    if (collectSession.acceptGenerated(CollectSessionState.Phase.MAP_2D_DONE)) {
-                        notifyCollectSession()
-                        report("✅ 2D地图已生成")
-                    } else Log.i(TAG, "忽略已结束采点任务的 2D 地图回执")
-                } else {
-                    report("❌ 生成2D地图失败")
-                }
-            }
-            DroneCommProtocol.CMD_COLLECT_GEN_PIXEL -> {
-                if (success) {
-                    if (collectSession.acceptGenerated(CollectSessionState.Phase.PIXEL_DONE)) {
-                        notifyCollectSession()
-                        report("✅ 像素坐标已生成")
-                    } else Log.i(TAG, "忽略已结束采点任务的像素坐标回执")
-                } else {
-                    report("❌ 生成像素坐标失败")
-                }
+            DroneCommProtocol.CMD_COLLECT_GEN_2D, DroneCommProtocol.CMD_COLLECT_GEN_PIXEL -> {
+                val map = cmd == DroneCommProtocol.CMD_COLLECT_GEN_2D
+                val next = if (map) CollectSessionState.Phase.MAP_2D_DONE else CollectSessionState.Phase.PIXEL_DONE
+                if (generating != next) return
+                mainHandler.removeCallbacks(generationTimeout)
+                val label = if (map) "2D地图" else "像素坐标"
+                if (success) collectSession.acceptGenerated(next) else collectSession.failGeneration()
+                notifyCollectSession()
+                report(if (success) "✅ ${label}已生成" else "❌ ${label}生成失败，请检查航点和机载日志后重试")
             }
             DroneCommProtocol.CMD_COLLECT_STOP -> {
                 mainHandler.removeCallbacks(collectStopTimeoutRunnable)

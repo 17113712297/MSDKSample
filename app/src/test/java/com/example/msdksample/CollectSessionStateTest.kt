@@ -5,6 +5,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CollectSessionStateTest {
+    @Test fun cannotSkipMapOrPixels() {
+        val session = CollectSessionState()
+        session.acceptStart()
+        assertFalse(session.requestStop(100))
+        assertFalse(session.acceptGenerated(Phase.PIXEL_DONE))
+        assertFalse(session.beginGeneration(Phase.PIXEL_DONE))
+        assertTrue(session.beginGeneration(Phase.MAP_2D_DONE))
+        assertTrue(session.acceptGenerated(Phase.MAP_2D_DONE))
+        assertFalse(session.requestStop(200))
+    }
+
     @Test fun idleSessionDoesNotAcceptStopOrGeneratedResults() {
         val session = CollectSessionState()
         assertFalse(session.isCollecting)
@@ -15,20 +26,54 @@ class CollectSessionStateTest {
         assertEquals(Phase.IDLE, session.phase)
     }
 
-    @Test fun acceptedStartActivatesSessionAndStopRequestKeepsItActive() {
+    private fun CollectSessionState.completeGeneration() {
+        acceptStart()
+        assertTrue(beginGeneration(Phase.MAP_2D_DONE))
+        assertTrue(acceptGenerated(Phase.MAP_2D_DONE))
+        assertTrue(beginGeneration(Phase.PIXEL_DONE))
+        assertTrue(acceptGenerated(Phase.PIXEL_DONE))
+    }
+
+    @Test fun changingInputRequiresFreshMapAndPixels() {
         val session = CollectSessionState()
-        session.acceptStart()
-        assertEquals(Phase.RUNNING, session.phase)
+        session.completeGeneration()
+        session.invalidateGenerated()
+        assertFalse(session.canGeneratePixels)
+        assertFalse(session.canFinish)
+        assertTrue(session.beginGeneration(Phase.MAP_2D_DONE))
+    }
+
+    @Test fun failedRegenerationInvalidatesPreviousSuccessAndAllowsRetry() {
+        val session = CollectSessionState()
+        session.completeGeneration()
+        assertTrue(session.beginGeneration(Phase.MAP_2D_DONE))
+        assertFalse(session.beginGeneration(Phase.MAP_2D_DONE))
+        assertFalse(session.acceptGenerated(Phase.PIXEL_DONE))
+        session.failGeneration()
+        assertFalse(session.requestStop(100))
+        assertFalse(session.beginGeneration(Phase.PIXEL_DONE))
+        assertTrue(session.beginGeneration(Phase.MAP_2D_DONE))
+        assertTrue(session.acceptGenerated(Phase.MAP_2D_DONE))
+        assertTrue(session.beginGeneration(Phase.PIXEL_DONE))
+        session.failGeneration()
+        assertFalse(session.requestStop(200))
+        assertTrue(session.beginGeneration(Phase.PIXEL_DONE))
+    }
+
+    @Test fun stopRequestKeepsCompletedSessionActive() {
+        val session = CollectSessionState()
+        session.completeGeneration()
+        assertEquals(Phase.PIXEL_DONE, session.phase)
         assertTrue(session.isCollecting)
         assertTrue(session.requestStop(100))
         assertTrue(session.stopPending)
         assertTrue(session.isCollecting)
-        assertEquals(Phase.RUNNING, session.phase)
+        assertEquals(Phase.PIXEL_DONE, session.phase)
     }
 
     @Test fun repeatedStopDoesNotReplaceOriginalDeadline() {
         val session = CollectSessionState()
-        session.acceptStart()
+        session.completeGeneration()
         assertTrue(session.requestStop(100))
         assertFalse(session.requestStop(9_000))
         assertTrue(session.expireStop(10_100))
@@ -37,7 +82,7 @@ class CollectSessionStateTest {
 
     @Test fun acceptedStopClearsSessionAndItsPendingRequest() {
         val session = CollectSessionState()
-        session.acceptStart()
+        session.completeGeneration()
         session.requestStop(100)
         session.acknowledgeStop(true)
         assertEquals(Phase.IDLE, session.phase)
@@ -48,8 +93,7 @@ class CollectSessionStateTest {
 
     @Test fun rejectedStopKeepsCurrentPhaseAndAllowsRetry() {
         val session = CollectSessionState()
-        session.acceptStart()
-        session.acceptGenerated(Phase.PIXEL_DONE)
+        session.completeGeneration()
         session.requestStop(100)
         session.acknowledgeStop(false)
         assertTrue(session.isCollecting)
@@ -60,7 +104,7 @@ class CollectSessionStateTest {
 
     @Test fun timeoutKeepsSessionActiveAndUnlocksRetryAtTenSeconds() {
         val session = CollectSessionState()
-        session.acceptStart()
+        session.completeGeneration()
         session.requestStop(100)
         assertFalse(session.expireStop(10_099))
         assertTrue(session.stopPending)
@@ -72,7 +116,7 @@ class CollectSessionStateTest {
 
     @Test fun lateStopSuccessAfterTimeoutStillEndsConfirmedSession() {
         val session = CollectSessionState()
-        session.acceptStart()
+        session.completeGeneration()
         session.requestStop(100)
         session.expireStop(10_100)
         session.acknowledgeStop(true)
@@ -82,11 +126,10 @@ class CollectSessionStateTest {
 
     @Test fun generatedResultsKeepActiveSessionAndCannotResurrectStoppedSession() {
         val session = CollectSessionState()
-        session.acceptStart()
-        assertTrue(session.acceptGenerated(Phase.MAP_2D_DONE))
+        session.completeGeneration()
         assertTrue(session.isCollecting)
         session.requestStop(100)
-        assertTrue(session.acceptGenerated(Phase.PIXEL_DONE))
+        assertFalse(session.beginGeneration(Phase.MAP_2D_DONE))
         assertTrue(session.stopPending)
         session.acknowledgeStop(true)
         assertFalse(session.acceptGenerated(Phase.MAP_2D_DONE))

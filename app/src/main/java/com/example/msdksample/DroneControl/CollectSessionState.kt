@@ -12,25 +12,55 @@ class CollectSessionState {
     val isCollecting: Boolean get() = phase != Phase.IDLE
     val stopPending: Boolean get() = stopRequestedAt != null
 
-    fun acceptStart() { phase = Phase.RUNNING }
+    var generating: Phase? = null
+        private set
+    val canFinish: Boolean get() = phase == Phase.PIXEL_DONE && !stopPending
+    val canGeneratePixels: Boolean get() = generating == null && !stopPending &&
+        (phase == Phase.MAP_2D_DONE || phase == Phase.PIXEL_DONE)
 
-    /** 生成结果可晚于结束回执到达，此时不能重新激活已经结束的会话。 */
+    fun acceptStart() {
+        if (!isCollecting) phase = Phase.RUNNING
+    }
+
+    fun invalidateGenerated() {
+        if (isCollecting && !stopPending) {
+            generating = null
+            phase = Phase.RUNNING
+        }
+    }
+
+    fun beginGeneration(next: Phase): Boolean {
+        if (!isCollecting || stopPending || generating != null) return false
+        phase = when (next) {
+            Phase.MAP_2D_DONE -> Phase.RUNNING
+            Phase.PIXEL_DONE -> if (canGeneratePixels) Phase.MAP_2D_DONE else return false
+            else -> return false
+        }
+        generating = next
+        return true
+    }
+
+    fun failGeneration() { generating = null }
+
     fun acceptGenerated(next: Phase): Boolean {
-        require(next == Phase.MAP_2D_DONE || next == Phase.PIXEL_DONE)
-        if (!isCollecting) return false
+        if (generating != next) return false
+        generating = null
         phase = next
         return true
     }
 
     fun requestStop(now: Long): Boolean {
-        if (!isCollecting || stopPending) return false
+        if (!canFinish) return false
         stopRequestedAt = now
         return true
     }
 
     fun acknowledgeStop(success: Boolean) {
         stopRequestedAt = null
-        if (success) phase = Phase.IDLE
+        if (success) {
+            generating = null
+            phase = Phase.IDLE
+        }
     }
 
     /** 未收到回执时允许重试，不能把远端未确认结束的会话当成空闲。 */

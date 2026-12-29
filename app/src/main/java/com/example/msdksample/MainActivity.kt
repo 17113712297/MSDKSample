@@ -342,7 +342,7 @@ class MainActivity : AppCompatActivity() {
             onRecord = { waypointCtrl.recordWaypoint() },
             onStartMarker = { recordStartMarker() },
             onEndMarker = { recordEndMarker() },
-            onSave = { waypointCtrl.saveWaypoints() },
+            onSave = { saveCollectedWaypoints() },
             onClear = { confirmClearWaypoints() },
             onFinish = { confirmFinishCollect() })
         motorTemperatureMonitor = MotorTemperatureMonitor(::renderMotorTemperature)
@@ -1341,7 +1341,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupWaypointButtons() {
         btnRecordWaypoint.setLoggedClickListener { waypointCtrl.recordWaypoint() }
-        btnSaveWaypoints.setLoggedClickListener { waypointCtrl.saveWaypoints() }
+        btnSaveWaypoints.setLoggedClickListener { saveCollectedWaypoints() }
         btnClearWaypoints.setLoggedClickListener { confirmClearWaypoints() }
     }
 
@@ -1819,7 +1819,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderCollectionWorkspace() {
         val active = modeController.isCollecting
         // 航点互斥锁已移除：isCommandBlocked 恒为 false，保留变量只为兼容既有 UI 装配。
-        val blocked = waypointCtrl.isCommandBlocked
+        val blocked = waypointCtrl.isCommandBlocked || modeController.generating != null
         val stopping = modeController.collectStopPending
         listOf(btnRecordWaypoint, btnSaveWaypoints, btnClearWaypoints).forEach { it.isEnabled = !blocked && !stopping }
         val status = waypointCtrl.statusMessage.ifEmpty {
@@ -1830,7 +1830,7 @@ class MainActivity : AppCompatActivity() {
                 ModeController.CollectState.PIXEL_DONE -> "采点中 · 像素坐标已生成"
             }
         }
-        operationWorkspace.setCollectionState(active, stopping, blocked, status)
+        operationWorkspace.setCollectionState(active, stopping, blocked, modeController.canFinishCollect, generationStatus() ?: status)
         if (active && !collectionWorkspaceActive) {
             collectionWorkspaceActive = true
             collectMarkers.reset()
@@ -1861,8 +1861,19 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun saveCollectedWaypoints() {
+        modeController.invalidateCollectFiles()
+        waypointCtrl.saveWaypoints()
+    }
+
+    private fun generationStatus() = when (modeController.generating) {
+        CollectSessionState.Phase.MAP_2D_DONE -> "正在生成 2D 地图…"
+        CollectSessionState.Phase.PIXEL_DONE -> "正在生成像素坐标…"
+        else -> null
+    }
+
     private fun confirmFinishCollect() {
-        if (!modeController.isCollecting || modeController.collectStopPending) return
+        if (!modeController.canFinishCollect) return
         if (waypointCtrl.isCommandBlocked) {
             showTransientStatus(waypointCtrl.statusMessage)
             return
@@ -2060,8 +2071,6 @@ class MainActivity : AppCompatActivity() {
                         btnRecord.isEnabled = false
                         btnSave.isEnabled = false
                         btnGen2D.isEnabled = false
-                        btnGenPixel.isEnabled = false
-                        btnStop.isEnabled = false
                         tvStatus.text = "● 就绪"
                         tvStatus.setTextColor(0xFFAAAAAA.toInt())
                     }
@@ -2070,8 +2079,6 @@ class MainActivity : AppCompatActivity() {
                         btnRecord.isEnabled = true
                         btnSave.isEnabled = true
                         btnGen2D.isEnabled = true
-                        btnGenPixel.isEnabled = true
-                        btnStop.isEnabled = true
                         tvStatus.text = "● 采点中..."
                         tvStatus.setTextColor(0xFF4CAF50.toInt())
                     }
@@ -2081,8 +2088,6 @@ class MainActivity : AppCompatActivity() {
                         btnRecord.isEnabled = true
                         btnSave.isEnabled = true
                         btnGen2D.isEnabled = true
-                        btnGenPixel.isEnabled = true
-                        btnStop.isEnabled = true
                         tvStatus.text = "● 2D地图已生成"
                         tvStatus.setTextColor(0xFF1976D2.toInt())
                     }
@@ -2092,13 +2097,12 @@ class MainActivity : AppCompatActivity() {
                         btnRecord.isEnabled = true
                         btnSave.isEnabled = true
                         btnGen2D.isEnabled = true
-                        btnGenPixel.isEnabled = true
-                        btnStop.isEnabled = true
                         tvStatus.text = "● 像素坐标已生成"
                         tvStatus.setTextColor(0xFF1976D2.toInt())
                     }
-                    else -> {}
                 }
+                btnGenPixel.isEnabled = modeController.canGeneratePixels
+                btnStop.isEnabled = modeController.canFinishCollect
             }
         }
 
@@ -2115,12 +2119,12 @@ class MainActivity : AppCompatActivity() {
                     listOf(btnStart, btnRecord, btnStartMarker, btnEndMarker, btnSave, btnGen2D, btnGenPixel, btnStop,
                         btnApplyMap, btnApplyWpName).forEach { it.isEnabled = false }
                     tvStatus.text = waypointCtrl.statusMessage
-                } else if (waypointCtrl.statusMessage.isNotEmpty()) {
+                } else if (state == ModeController.CollectState.RUNNING && waypointCtrl.statusMessage.isNotEmpty()) {
                     tvStatus.text = waypointCtrl.statusMessage
                 }
-                if (modeController.collectStopPending) {
+                if (modeController.collectStopPending || modeController.generating != null) {
                     listOf(btnRecord, btnStartMarker, btnEndMarker, btnSave, btnGen2D, btnGenPixel, btnStop, btnApplyMap, btnApplyWpName).forEach { it.isEnabled = false }
-                    tvStatus.text = "正在结束，等待机载确认…"
+                    tvStatus.text = generationStatus() ?: "正在结束，等待机载确认…"
                 } else {
                     btnApplyMap.isEnabled = !waypointCtrl.isCommandBlocked
                     btnApplyWpName.isEnabled = !waypointCtrl.isCommandBlocked
@@ -2174,7 +2178,7 @@ class MainActivity : AppCompatActivity() {
         btnEndMarker.setLoggedClickListener {
             if (recordEndMarker()) applyDialogMarkerButtons()
         }
-        btnSave.setLoggedClickListener { waypointCtrl.saveWaypoints() }
+        btnSave.setLoggedClickListener { saveCollectedWaypoints() }
         btnGen2D.setLoggedClickListener { modeController.collectGen2D() }
         btnGenPixel.setLoggedClickListener { modeController.collectGenPixel() }
         btnStop.setLoggedClickListener {
