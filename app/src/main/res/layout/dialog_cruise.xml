@@ -337,45 +337,6 @@
             android:textSize="12sp" />
     </LinearLayout>
 
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <EditText
-            android:id="@+id/etLidarName"
-            android:layout_width="0dp"
-            android:layout_height="48dp"
-            android:layout_weight="1"
-            android:hint="文件名（留空用时间戳）"
-            android:inputType="textNoSuggestions"
-            android:singleLine="true"
-            android:textColor="#FFFFFF"
-            android:textColorHint="#CCCCCC"
-            android:textSize="13sp" />
-
-        <Button
-            android:id="@+id/btnLidarRecord"
-            android:layout_width="wrap_content"
-            android:layout_height="48dp"
-            android:layout_marginStart="6dp"
-            android:backgroundTint="#1976D2"
-            android:enabled="false"
-            android:text="开始记录雷达数据"
-            android:textColor="#FFFFFF"
-            android:textSize="13sp" />
-    </LinearLayout>
-
-    <TextView
-        android:id="@+id/tvLidarStatus"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:accessibilityLiveRegion="polite"
-        android:textColor="#DDDDDD"
-        android:textSize="13sp" />
-
     <Button
         android:id="@+id/btnCruiseStart"
         android:layout_width="match_parent"

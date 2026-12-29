@@ -18,16 +18,22 @@ class LidarRecordingPanel(root: View, private val mode: ModeController) {
     private val handler = Handler(Looper.getMainLooper())
     private var pending = -1L
     private var current: LidarRecording? = null
-    private val timeout = Runnable {
+    // 通用 ACK 没有请求编号，只用来诊断超时，录制状态以匹配编号的 bag= 回包为准。
+    private var ack: Boolean? = null
+    private val timeout = Runnable { showFailure(LidarRecording.timeoutMessage(ack)) }
+
+    private fun showFailure(message: String) {
+        handler.removeCallbacksAndMessages(null)
         pending = -1L
         current = null
         name.isEnabled = false
         button.isEnabled = true
         button.text = "重新查询"
-        status.text = "未收到机载回执，录制状态未知"
+        status.text = message
     }
 
     init {
+        mode.onLidarAck = { if (pending >= 0) ack = it }
         mode.onLidarResponse = { raw ->
             LidarRecording.parse(raw, pending)?.let { render(it) }
         }
@@ -47,7 +53,9 @@ class LidarRecordingPanel(root: View, private val mode: ModeController) {
 
     private fun request(action: String) {
         handler.removeCallbacksAndMessages(null)
-        pending = SystemClock.elapsedRealtimeNanos()
+        ack = null
+        val id = SystemClock.elapsedRealtimeNanos()
+        pending = id
         if (action != "status" || current == null) {
             name.isEnabled = false
             button.isEnabled = false
@@ -58,7 +66,9 @@ class LidarRecordingPanel(root: View, private val mode: ModeController) {
             }
         }
         handler.postDelayed(timeout, 8000)
-        mode.sendLidarRequest(pending, action)
+        mode.sendLidarRequest(id, action) { reason ->
+            if (pending == id) showFailure("录制请求发送失败 · $reason")
+        }
     }
 
     private fun render(result: LidarRecording) {
@@ -88,6 +98,8 @@ class LidarRecordingPanel(root: View, private val mode: ModeController) {
 
     fun close() {
         handler.removeCallbacksAndMessages(null)
+        pending = -1L
+        mode.onLidarAck = null
         mode.onLidarResponse = null
     }
 }

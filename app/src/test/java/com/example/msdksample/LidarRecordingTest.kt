@@ -18,6 +18,12 @@ class LidarRecordingTest {
         assertNull(LidarRecording.parse("bag=42|saved|", 42))
     }
 
+    @Test fun timeoutDistinguishesMissingAndRejectedRequests() {
+        assertTrue(LidarRecording.timeoutMessage(null).contains("0x7D"))
+        assertTrue(LidarRecording.timeoutMessage(false).contains("拒绝"))
+        assertTrue(LidarRecording.timeoutMessage(true).contains("缺少录制状态"))
+    }
+
     @Test fun locksNameUntilFileIsSaved() {
         for (state in listOf("starting", "recording", "stopping")) {
             assertFalse(LidarRecording.parse("bag=42|$state|测试_1.bag", 42)!!.editable)

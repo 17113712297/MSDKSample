@@ -172,9 +172,11 @@
             android:layout_marginStart="6dp"
             android:layout_weight="1"
             android:background="#DD555555"
-            android:hint="waypoints.yaml"
+            android:hint="请输入航点名称"
+            android:singleLine="true"
+            android:selectAllOnFocus="true"
             android:paddingStart="8dp"
-            android:text="waypoints.yaml"
+            android:text="waypoints"
             android:textColor="#FFFFFF"
             android:textColorHint="#88FFFFFF"
             android:textSize="13sp" />

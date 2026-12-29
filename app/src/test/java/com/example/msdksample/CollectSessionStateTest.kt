@@ -5,6 +5,44 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CollectSessionStateTest {
+    @Test fun confirmedEarlyStopRequiresActiveSessionAndNoGeneration() {
+        val session = CollectSessionState()
+        assertFalse(session.requestStop(1, allowIncomplete = true))
+        session.acceptStart()
+        assertTrue(session.canFinish)
+        assertTrue(session.requestStop(2, allowIncomplete = true))
+        assertFalse(session.requestStop(3, allowIncomplete = true))
+        session.acknowledgeStop(false)
+        assertTrue(session.beginGeneration(Phase.MAP_2D_DONE))
+        assertFalse(session.canFinish)
+        assertFalse(session.requestStop(4, allowIncomplete = true))
+        session.acceptGenerated(Phase.MAP_2D_DONE)
+        assertTrue(session.canFinish)
+        assertFalse(session.requestStop(5))
+        assertTrue(session.requestStop(6, allowIncomplete = true))
+        session.acknowledgeStop(true)
+        assertFalse(session.isCollecting)
+    }
+
+    @Test fun pixelShortcutRequiresMapSuccessAndUnlocksAfterPixelFailure() {
+        val session = CollectSessionState()
+        session.acceptStart()
+        assertFalse(session.canGeneratePixels)
+        assertTrue(session.beginGeneration(Phase.MAP_2D_DONE))
+        assertFalse(session.canGeneratePixels)
+        session.failGeneration()
+        assertFalse(session.canGeneratePixels)
+        assertTrue(session.beginGeneration(Phase.MAP_2D_DONE))
+        assertTrue(session.acceptGenerated(Phase.MAP_2D_DONE))
+        assertTrue(session.canGeneratePixels)
+        assertTrue(session.beginGeneration(Phase.PIXEL_DONE))
+        assertFalse(session.canGeneratePixels)
+        session.failGeneration()
+        assertTrue(session.canGeneratePixels)
+        assertTrue(session.requestStop(100, allowIncomplete = true))
+        assertFalse(session.canGeneratePixels)
+    }
+
     @Test fun cannotSkipMapOrPixels() {
         val session = CollectSessionState()
         session.acceptStart()
@@ -39,7 +77,8 @@ class CollectSessionStateTest {
         session.completeGeneration()
         session.invalidateGenerated()
         assertFalse(session.canGeneratePixels)
-        assertFalse(session.canFinish)
+        assertTrue(session.canFinish)
+        assertFalse(session.requestStop(100))
         assertTrue(session.beginGeneration(Phase.MAP_2D_DONE))
     }
 

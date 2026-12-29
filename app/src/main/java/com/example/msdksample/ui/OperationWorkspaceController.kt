@@ -21,6 +21,8 @@ class OperationWorkspaceController(
     onEndMarker: () -> Unit,
     onSave: () -> Unit,
     onClear: () -> Unit,
+    onGenerateMap: () -> Unit,
+    onGeneratePixels: () -> Unit,
     onFinish: () -> Unit
 ) {
     private val collectPanel = activity.findViewById<View>(R.id.quickCollectionPanel)
@@ -30,6 +32,8 @@ class OperationWorkspaceController(
     private val endMarker = activity.findViewById<Button>(R.id.btnQuickEndMarker)
     private val save = activity.findViewById<Button>(R.id.btnQuickSaveWaypoints)
     private val clear = activity.findViewById<Button>(R.id.btnQuickClearWaypoints)
+    private val generateMap = activity.findViewById<Button>(R.id.btnQuickGen2D)
+    private val generatePixels = activity.findViewById<Button>(R.id.btnQuickGenPixel)
     private val finish = activity.findViewById<Button>(R.id.btnQuickFinishCollect)
     private val velocityPanel = activity.findViewById<View>(R.id.quickVelocityPanel)
     private val velocityTargets = activity.findViewById<TextView>(R.id.quickVelocityTargets)
@@ -67,6 +71,8 @@ class OperationWorkspaceController(
         bind(endMarker, "采点终点", { onEndMarker(); applyMarkerButtons() }, allowed = { markerState.endAllowed })
         bind(save, "保存航线", onSave)
         bind(clear, "清空航点", onClear)
+        bind(generateMap, "生成地图", onGenerateMap)
+        bind(generatePixels, "生成像素", onGeneratePixels)
         bind(finish, "结束采点", onFinish)
         updateVelocityTargets(0f, 0f, 0f, 0f)
     }
@@ -78,14 +84,17 @@ class OperationWorkspaceController(
         endMarker.isEnabled = base && markerState.endAllowed
     }
 
-    fun setCollectionState(active: Boolean, stopping: Boolean, blocked: Boolean, canFinish: Boolean, status: String) {
+    fun setCollectionState(active: Boolean, stopping: Boolean, blocked: Boolean,
+                           canFinish: Boolean, canGeneratePixels: Boolean, status: String) {
         collecting = active
         collectStopping = stopping
         waypointBlocked = blocked
         collectPanel.visibility = if (active) View.VISIBLE else View.GONE
         collectStatus.text = if (stopping) "正在结束，等待机载确认…" else status
         collectStatus.setTextColor(if (stopping || blocked) 0xFFF4CE7C.toInt() else 0xFF5DE4AE.toInt())
-        listOf(record, save, clear).forEach { it.isEnabled = active && !stopping && !blocked }
+        val enabled = active && !stopping && !blocked
+        listOf(record, save, clear, generateMap).forEach { it.isEnabled = enabled }
+        generatePixels.isEnabled = enabled && canGeneratePixels
         finish.isEnabled = canFinish && !blocked
         applyMarkerButtons()
         finish.text = if (stopping) "正在结束…" else "结束采点"

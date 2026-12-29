@@ -6,6 +6,14 @@ import android.os.SystemClock
 import android.util.Log
 import com.example.msdksample.logs.OperationLogger
 
+internal fun collectWaypointFilename(input: String): String? {
+    var name = input.trim()
+    while (name.endsWith(".yaml", ignoreCase = true)) name = name.dropLast(5).trimEnd()
+    if (name.isEmpty() || name.all { it == '.' } || name.any { it == '/' || it == '\\' || it.isISOControl() }) return null
+    if (" #" in name || ": " in name) return null
+    return "$name.yaml".takeIf { it.toByteArray().size <= DroneCommProtocol.MAX_PAYLOAD_LEN }
+}
+
 /**
  * ModeController — 模式管理器
  *
@@ -384,12 +392,12 @@ class ModeController {
      * 停止采点（指令 0x6A）
      * 停止雷达 + 定位 + 记录器
      */
-    fun collectStop() {
+    fun collectStop(allowIncomplete: Boolean) {
         if (DroneControlService.waypointController.isCommandBlocked) {
             report("请先等待航点操作的机载回执，再结束采点")
             return
         }
-        if (!collectSession.requestStop(SystemClock.elapsedRealtime())) {
+        if (!collectSession.requestStop(SystemClock.elapsedRealtime(), allowIncomplete)) {
             report(if (collectStopPending) "正在等待机载确认结束采点，请勿重复发送" else "当前没有已确认启动的采点任务")
             return
         }
@@ -524,8 +532,12 @@ class ModeController {
 
     // File-confirmed responses are correlated by request id, never by the generic transport ACK.
     var onLidarResponse: ((String) -> Unit)? = null
-    fun sendLidarRequest(id: Long, action: String) {
-        DroneControlService.sendFrame(DroneCommProtocol.encodeLidarRecord(id, action))
+    var onLidarAck: ((Boolean) -> Unit)? = null
+    fun sendLidarRequest(id: Long, action: String, failed: (String) -> Unit) {
+        Log.i(TAG, "0x7D 雷达录制 id=$id action=${action.substringBefore('|')}")
+        DroneControlService.sendFrame(DroneCommProtocol.encodeLidarRecord(id, action)) { reason ->
+            mainHandler.post { failed(reason) }
+        }
     }
 
     var onCruiseSpeedResponse: ((String) -> Unit)? = null
@@ -706,6 +718,7 @@ class ModeController {
         onSettingsResponse = null
         onAvoidanceModesChanged = null
         onLidarResponse = null
+        onLidarAck = null
         onCruiseSpeedResponse = null
     }
 

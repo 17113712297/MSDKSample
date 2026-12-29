@@ -100,10 +100,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnLiveStreamPanel: Button
     private lateinit var btnLiveStreamAction: Button
 
-    private lateinit var btnRecordWaypoint: Button
-    private lateinit var btnSaveWaypoints: Button
-    private lateinit var btnClearWaypoints: Button
-
     private var btnAutoLanding: Button? = null
     private var btnTakeoff: Button? = null
 
@@ -347,6 +343,8 @@ class MainActivity : AppCompatActivity() {
             onEndMarker = { recordEndMarker() },
             onSave = { saveCollectedWaypoints() },
             onClear = { confirmClearWaypoints() },
+            onGenerateMap = { modeController.collectGen2D() },
+            onGeneratePixels = { modeController.collectGenPixel() },
             onFinish = { confirmFinishCollect() })
         motorTemperatureMonitor = MotorTemperatureMonitor(::renderMotorTemperature)
         OperationLogger.state("界面", "主飞行页面打开")
@@ -503,7 +501,6 @@ class MainActivity : AppCompatActivity() {
         scheduleFpvSourceRetries()
 
         setupLensButtons()
-        setupWaypointButtons()
         setupLiveStreamButton()
 
         btnAutoLanding?.setLoggedClickListener { onLandingClicked() }
@@ -512,6 +509,7 @@ class MainActivity : AppCompatActivity() {
         btnModeMapping.setLoggedClickListener { functionMenu.close(); showMappingDialog() }
         btnModeCollect.setLoggedClickListener { functionMenu.close(); showCollectDialog() }
         btnModeCruise.setLoggedClickListener { functionMenu.close(); showCruiseDialog() }
+        findViewById<Button>(R.id.btnModeLidar).setLoggedClickListener { functionMenu.close(); showLidarDialog() }
         btnModeSettings.setLoggedClickListener { functionMenu.close(); showSettingsDialog() }
 
         // ═══════════════════════════════════════════════════════
@@ -1102,10 +1100,6 @@ class MainActivity : AppCompatActivity() {
         btnLiveStreamPanel = findViewById(R.id.btnLiveStreamPanel)
         btnLiveStreamAction = findViewById(R.id.btnLiveStreamAction)
 
-        btnRecordWaypoint = findViewById(R.id.btnRecordWaypoint)
-        btnSaveWaypoints = findViewById(R.id.btnSaveWaypoints)
-        btnClearWaypoints = findViewById(R.id.btnClearWaypoints)
-
         xSpeedText = findViewById(R.id.xSpeedText)
         ySpeedText = findViewById(R.id.ySpeedText)
         zSpeedText = findViewById(R.id.zSpeedText)
@@ -1342,12 +1336,6 @@ class MainActivity : AppCompatActivity() {
         btnLensWide.setLoggedClickListener { switchLens(CameraVideoStreamSourceType.WIDE_CAMERA) }
         btnLensZoom.setLoggedClickListener { switchLens(CameraVideoStreamSourceType.ZOOM_CAMERA) }
         btnLensThermal.setLoggedClickListener { switchLens(CameraVideoStreamSourceType.INFRARED_CAMERA) }
-    }
-
-    private fun setupWaypointButtons() {
-        btnRecordWaypoint.setLoggedClickListener { waypointCtrl.recordWaypoint() }
-        btnSaveWaypoints.setLoggedClickListener { saveCollectedWaypoints() }
-        btnClearWaypoints.setLoggedClickListener { confirmClearWaypoints() }
     }
 
     // ═══════════════════════════════════════════════════════
@@ -1848,7 +1836,6 @@ class MainActivity : AppCompatActivity() {
         // 航点互斥锁已移除：isCommandBlocked 恒为 false，保留变量只为兼容既有 UI 装配。
         val blocked = waypointCtrl.isCommandBlocked || modeController.generating != null
         val stopping = modeController.collectStopPending
-        listOf(btnRecordWaypoint, btnSaveWaypoints, btnClearWaypoints).forEach { it.isEnabled = !blocked && !stopping }
         val status = waypointCtrl.statusMessage.ifEmpty {
             when (modeController.collectState) {
                 ModeController.CollectState.IDLE -> "采点未开始"
@@ -1857,7 +1844,8 @@ class MainActivity : AppCompatActivity() {
                 ModeController.CollectState.PIXEL_DONE -> "采点中 · 像素坐标已生成"
             }
         }
-        operationWorkspace.setCollectionState(active, stopping, blocked, modeController.canFinishCollect, generationStatus() ?: status)
+        operationWorkspace.setCollectionState(active, stopping, blocked, modeController.canFinishCollect,
+            modeController.canGeneratePixels, generationStatus() ?: status)
         if (active && !collectionWorkspaceActive) {
             collectionWorkspaceActive = true
             collectMarkers.reset()
@@ -1905,13 +1893,15 @@ class MainActivity : AppCompatActivity() {
             showTransientStatus(waypointCtrl.statusMessage)
             return
         }
+        val incomplete = modeController.collectState != ModeController.CollectState.PIXEL_DONE
+        val warning = if (incomplete) "尚未完成 2D 地图或像素坐标生成，是否确认结束采点？\n\n" else ""
         AlertDialog.Builder(this).setTitle("结束本次采点？")
-            .setMessage("将停止雷达、定位和航点采集。请先保存需要保留的航线；结束操作不会自动保存航线。")
-            .setPositiveButton("结束采点") { _, _ ->
+            .setMessage(warning + "将停止雷达、定位和航点采集。请先保存需要保留的航线；结束操作不会自动保存航线。")
+            .setPositiveButton(if (incomplete) "确认结束" else "结束采点") { _, _ ->
                 OperationLogger.operation("确认结束采点")
-                modeController.collectStop()
+                modeController.collectStop(allowIncomplete = incomplete)
             }
-            .setNegativeButton("继续采点") { _, _ -> OperationLogger.operation("取消结束采点") }
+            .setNegativeButton(if (incomplete) "取消" else "继续采点") { _, _ -> OperationLogger.operation("取消结束采点") }
             .show()
     }
 
@@ -2189,11 +2179,19 @@ class MainActivity : AppCompatActivity() {
             modeController.collectSetMap(mapFile)
         }
 
-        btnApplyWpName.setLoggedClickListener {
-            val wpName = etWpName.text.toString().trim()
-            if (wpName.isNotEmpty()) {
-                modeController.collectSetWpName(wpName)
+        fun waypointFilename(): String? {
+            val filename = collectWaypointFilename(etWpName.text.toString())
+            if (filename == null) {
+                etWpName.error = "请输入有效的航点名称，不能包含路径或过长"
+                etWpName.requestFocus()
+            } else {
+                etWpName.setText(filename.removeSuffix(".yaml"))
             }
+            return filename
+        }
+
+        btnApplyWpName.setLoggedClickListener {
+            waypointFilename()?.let { modeController.collectSetWpName(it) }
         }
 
         btnStart.setLoggedClickListener {
@@ -2202,9 +2200,9 @@ class MainActivity : AppCompatActivity() {
                 return@setLoggedClickListener
             }
             val mapFile = spMap.selectedItem?.toString()
-            val wpName = etWpName.text.toString().trim()
+            val wpName = waypointFilename() ?: return@setLoggedClickListener
             if (mapFile != null) modeController.collectSetMap(mapFile)
-            if (wpName.isNotEmpty()) modeController.collectSetWpName(wpName)
+            modeController.collectSetWpName(wpName)
             modeController.collectStart()
             tvStatus.text = "请求开始采点，等待机载确认…"
         }
@@ -2246,9 +2244,18 @@ class MainActivity : AppCompatActivity() {
         showModeDialog(dialog)
     }
 
+    private fun showLidarDialog() {
+        val view = layoutInflater.inflate(R.layout.dialog_lidar_recording, null)
+        view.setTag(R.id.operation_log_scope, "雷达录制")
+        val dialog = AlertDialog.Builder(this).setView(view).create()
+        val panel = LidarRecordingPanel(view, modeController)
+        view.findViewById<Button>(R.id.btnLidarClose).setLoggedClickListener { dialog.dismiss() }
+        dialog.setOnDismissListener { panel.close() }
+        showModeDialog(dialog)
+    }
+
     private fun showCruiseDialog() {
         val dialogView = layoutInflater.inflate(R.layout.dialog_cruise, null)
-        val lidarPanel = LidarRecordingPanel(dialogView, modeController)
         val speedPanel = CruiseSpeedPanel(dialogView.findViewById<LinearLayout>(R.id.cruiseSpeedPanel), modeController)
         dialogView.setTag(R.id.operation_log_scope, "巡航")
         val etServer = dialogView.findViewById<EditText>(R.id.etCruiseServer)
@@ -2434,7 +2441,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         dialog.setOnDismissListener {
-            lidarPanel.close()
             speedPanel.close()
             modeController.onCruiseStartFailed = null
             modeController.onAvoidanceModesChanged = null

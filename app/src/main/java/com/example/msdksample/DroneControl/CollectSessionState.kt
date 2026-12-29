@@ -14,7 +14,7 @@ class CollectSessionState {
 
     var generating: Phase? = null
         private set
-    val canFinish: Boolean get() = phase == Phase.PIXEL_DONE && !stopPending
+    val canFinish: Boolean get() = isCollecting && generating == null && !stopPending
     val canGeneratePixels: Boolean get() = generating == null && !stopPending &&
         (phase == Phase.MAP_2D_DONE || phase == Phase.PIXEL_DONE)
 
@@ -49,8 +49,8 @@ class CollectSessionState {
         return true
     }
 
-    fun requestStop(now: Long): Boolean {
-        if (!canFinish) return false
+    fun requestStop(now: Long, allowIncomplete: Boolean = false): Boolean {
+        if (!canFinish || (phase != Phase.PIXEL_DONE && !allowIncomplete)) return false
         stopRequestedAt = now
         return true
     }

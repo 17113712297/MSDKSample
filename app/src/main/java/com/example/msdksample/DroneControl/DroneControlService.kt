@@ -78,7 +78,7 @@ class DroneControlService : Service() {
         @Volatile
         var isVelocityPanelActive = false
 
-        fun sendFrame(data: ByteArray) {
+        fun sendFrame(data: ByteArray, onSendFailure: ((String) -> Unit)? = null) {
             val cmd = data.getOrNull(1)
             val record = cmd != null && OperationCommandNames.shouldRecord(cmd)
             val name = cmd?.let { OperationCommandNames.name(it) }.orEmpty()
@@ -87,10 +87,12 @@ class DroneControlService : Service() {
                 PayloadCenter.getInstance().payloadManager[PayloadIndexType.UP]
             } catch (e: Throwable) {
                 Log.w(TAG, "sendFrame: payloadManager 访问异常: ${e.message}")
+                onSendFailure?.invoke("通信接口不可用")
                 if (record) OperationLogger.result("发送机载", false, "$name：通信接口不可用")
                 return
             } ?: run {
                 Log.w(TAG, "sendFrame: payloadManager 为空")
+                onSendFailure?.invoke("机载通信未就绪")
                 if (record) OperationLogger.result("发送机载", false, "$name：机载通信未就绪")
                 return
             }
@@ -102,6 +104,7 @@ class DroneControlService : Service() {
                     }
                     override fun onFailure(error: dji.v5.common.error.IDJIError) {
                         Log.w(TAG, "Frame send failed: ${error.description()}")
+                        onSendFailure?.invoke("${error.description()}")
                         if (record) OperationLogger.result("发送机载", false, "$name：${error.description()}")
                     }
                 }
@@ -507,6 +510,10 @@ class DroneControlService : Service() {
                     }
                     if (OperationCommandNames.shouldRecord(originalCmd)) {
                         OperationLogger.result("机载回执", ok, "${OperationCommandNames.name(originalCmd)}：${if (ok) "机载已受理" else "机载拒绝或执行失败"}")
+                    }
+                    if (originalCmd == DroneCommProtocol.CMD_LIDAR_RECORD) {
+                        Log.i(TAG, "0x7D 雷达录制 ACK success=$ok")
+                        mainHandler.post { modeController?.onLidarAck?.invoke(ok) }
                     }
                     val cmdName = when (originalCmd.toInt() and 0xFF) {
                         DroneCommProtocol.CMD_MAPPING_START.toInt() and 0xFF,
