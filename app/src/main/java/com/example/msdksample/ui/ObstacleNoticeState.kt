@@ -9,6 +9,8 @@ class ObstacleNoticeState {
     private var session = 0L
     private var seq = 0L
     private var ownerSession = 0L
+    data class AlertKey(val session: Long, val event: Long, val code: Int)
+    val alertKey: AlertKey? get() = visible?.let { AlertKey(ownerSession, event, it) }
     private var seenAt = 0L
     private var maxEvent = 0L
     fun accept(bytes: ByteArray, now: Long): Boolean {

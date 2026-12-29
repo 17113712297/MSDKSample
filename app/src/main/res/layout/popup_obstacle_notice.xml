@@ -1,0 +1,37 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:layout_gravity="top|center_horizontal"
+    android:layout_marginTop="54dp"
+    android:layout_marginStart="12dp"
+    android:layout_marginEnd="12dp"
+    android:orientation="vertical"
+    android:gravity="center_horizontal"
+    android:elevation="12dp"
+    android:clickable="false"
+    android:focusable="false">
+
+    <ImageView
+        android:layout_width="96dp"
+        android:layout_height="84dp"
+        android:src="@drawable/ic_obstacle_warning"
+        android:importantForAccessibility="no" />
+
+    <TextView
+        android:id="@+id/obstacleNoticeText"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:background="@drawable/bg_obstacle_notice"
+        android:drawableEnd="@drawable/ic_obstacle_speaker"
+        android:drawablePadding="12dp"
+        android:gravity="center"
+        android:paddingLeft="16dp"
+        android:paddingRight="16dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp"
+        android:textColor="#FFFFFF"
+        android:textSize="23sp"
+        android:textStyle="bold"
+        android:accessibilityLiveRegion="polite" />
+</LinearLayout>

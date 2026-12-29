@@ -26,4 +26,28 @@ class ObstacleNoticeStateTest {
         s.accept(packet(11,4,2,4),50); assertNull(s.visible)
         s.accept(packet(11,5,2,0),60); assertNull(s.visible)
     }
+    @Test fun audioChangesOnlyForNewEpisodeOrState() {
+        val s = ObstacleNoticeState()
+        s.accept(packet(10,1,3,1),10)
+        val first = s.alertKey
+        assertNotNull(first)
+        s.accept(packet(10,2,3,1),20)
+        assertEquals(first, s.alertKey)
+        s.accept(packet(10,3,3,2),30)
+        assertNotEquals(first, s.alertKey)
+        val paused = s.alertKey
+        s.accept(packet(10,4,4,2),40)
+        assertNotEquals(paused, s.alertKey)
+        val next = s.alertKey
+        s.accept(packet(11,1,4,2),50)
+        assertNotEquals(next, s.alertKey)
+        s.expire(3550)
+        val unknown = s.alertKey
+        assertNotNull(unknown)
+        assertNotEquals(next, unknown)
+        s.expire(5000)
+        assertEquals(unknown, s.alertKey)
+        s.accept(packet(11,2,4,4),5010)
+        assertNull(s.alertKey)
+    }
 }

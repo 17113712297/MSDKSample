@@ -1,12 +1,12 @@
 package com.example.msdksample.ui
 
 import android.app.Activity
-import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
+import android.media.MediaPlayer
+import android.util.Log
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.view.Gravity
+import com.example.msdksample.R
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -23,7 +23,9 @@ object ObstacleNoticeFeed {
 
 class ObstacleNoticePopup(private val activity: Activity) {
     private val handler=Handler(Looper.getMainLooper())
-    private var label: TextView?=null
+    private var banner: View? = null
+    private var player: MediaPlayer? = null
+    private var displayed: ObstacleNoticeState.AlertKey? = null
     private val renderCallback: () -> Unit = { render() }
     private val tick=object:Runnable {
         override fun run() { render(); handler.postDelayed(this,600L) }
@@ -38,31 +40,52 @@ class ObstacleNoticePopup(private val activity: Activity) {
         remove()
     }
     private fun remove() {
-        label?.let { (it.parent as? FrameLayout)?.removeView(it) }
-        label=null
+        player?.release()
+        player = null
+        displayed = null
+        banner?.let { (it.parent as? FrameLayout)?.removeView(it) }
+        banner = null
     }
+
+    private fun playAlert(sound: Int) {
+        player?.release()
+        player = null
+        try {
+            val next = MediaPlayer.create(activity, sound) ?: return
+            player = next
+            next.setOnCompletionListener {
+                if (player === it) {
+                    player = null
+                    it.release()
+                }
+            }
+            next.start()
+        } catch (e: RuntimeException) {
+            player?.release()
+            player = null
+            Log.w("ObstacleNotice", "无法播放障碍物警报", e)
+        }
+    }
+
     private fun render() {
-        val model=ObstacleNoticeFeed.state
+        val model = ObstacleNoticeFeed.state
         model.expire(SystemClock.elapsedRealtime())
-        val text=when(model.visible) {
-            1 -> "检测到障碍物，正在绕行"
-            2 -> "检测到障碍物，正在暂停"
-            3 -> "绕行失败，正在暂停"
-            0 -> "障碍状态未知，等待机载更新"
-            else -> { remove(); return }
+        val key = model.alertKey ?: return remove()
+        if (displayed == key) return
+        val (text, sound) = when (key.code) {
+            1 -> "遇到障碍物，正在绕行" to R.raw.obstacle_detour
+            2 -> "遇到障碍物，正在暂停" to R.raw.obstacle_pause
+            3 -> "绕行失败，正在暂停" to R.raw.obstacle_failed
+            0 -> "障碍状态未知，等待机载更新" to R.raw.obstacle_unknown
+            else -> return remove()
         }
-        val root=activity.findViewById<FrameLayout>(android.R.id.content) ?: return
-        val density=activity.resources.displayMetrics.density
-        fun dp(v:Int)=(v*density+0.5f).toInt()
-        val view=label ?: TextView(activity).also {
-            it.isFocusable=false; it.isClickable=false
-            it.accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE
-            it.setTextColor(Color.WHITE); it.textSize=17f
-            it.setPadding(dp(16),dp(10),dp(16),dp(10)); it.elevation=dp(12).toFloat()
-            it.background=GradientDrawable().apply { setColor(0xEE633715.toInt()); cornerRadius=dp(8).toFloat() }
-            root.addView(it,FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin=dp(54) })
-            label=it
+        val root = activity.findViewById<FrameLayout>(android.R.id.content) ?: return
+        val view = banner ?: activity.layoutInflater.inflate(R.layout.popup_obstacle_notice, root, false).also {
+            root.addView(it)
+            banner = it
         }
-        if (view.text.toString()!=text) view.text=text
+        view.findViewById<TextView>(R.id.obstacleNoticeText).text = text
+        displayed = key
+        playAlert(sound)
     }
 }
