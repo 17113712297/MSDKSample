@@ -155,18 +155,22 @@ class ReturnBudgetState {
     fun estimate(now: Long): Decision {
         val r=route?.takeIf { fresh(routeAt,now) && (it.flags and 2)!=0 }
         val pct=batteryPct?.takeIf { fresh(batteryAt,now) }
-        val sample=Decision(Kind.UNKNOWN,r,pct,startPct)
+        val sample=batteryDecision(r, startPct, pct)
         if (protectionLatched) return sample.copy(kind=Kind.PROTECTED)
-        val needed=sample.neededPct ?: return sample
-        val sufficient=pct!=null && pct>needed
-        val direct=sufficient && boundForReturn && mission==5 && fresh(missionAt,now) &&
+        val direct=sample.kind==Kind.SUFFICIENT && boundForReturn && mission==5 && fresh(missionAt,now) &&
             r!=null && r.qualified && r.paused && r.progressMm>=1000L &&
             (sample.consumedPct ?: 0)>=2 && landPct!=null && protection==Protection.IDLE
-        return sample.copy(kind=if (sufficient) Kind.SUFFICIENT else Kind.INSUFFICIENT,
-            canSendImmediately=direct)
+        return sample.copy(canSendImmediately=direct)
     }
 
     companion object {
+        // Shared by real battery readings and display-only samples. No command eligibility here.
+        fun batteryDecision(route: Route?, start: Int?, current: Int?): Decision {
+            val sample = Decision(Kind.UNKNOWN, route, current, start)
+            val needed = sample.neededPct ?: return sample
+            return sample.copy(kind = if (current != null && current > needed) Kind.SUFFICIENT else Kind.INSUFFICIENT)
+        }
+
         private val UUID=Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
         private const val MAX_MM=1_000_000_000L
         private const val FRESH_MS=2500L

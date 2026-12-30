@@ -28,7 +28,7 @@ class ReturnPreviewTest {
         assertEquals(d.route!!.progressMm, d.route!!.returnMm)
         assertNull(ReturnPreview.UNKNOWN.decision()!!.neededPct)
         assertEquals(75.0, ReturnPreview.PROTECTED.decision()!!.neededPct!!, 0.0)
-        assertTrue(ReturnPreview.values().none { it.decision()?.canSendImmediately == true })
+        assertTrue((1..5).none { ReturnPreview.parse(byteArrayOf(it.toByte()))!!.decision()?.canSendImmediately == true })
     }
 
     @Test fun customRoutePreviewUsesRealBudgetAndNeverAuthorizesMotion() {
