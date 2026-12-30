@@ -11,7 +11,6 @@ import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.MotionEvent
@@ -28,6 +27,7 @@ import com.example.msdksample.ui.LidarRecordingPanel
 import com.example.msdksample.ui.FlightMenuController
 import com.example.msdksample.ui.MarkerUsageState
 import com.example.msdksample.ui.OperationWorkspaceController
+import com.example.msdksample.ui.ReturnDialogContent
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -1406,7 +1406,7 @@ class MainActivity : AppCompatActivity() {
             // The original method and both existing controller gates remain the
             // only route to this operator-requested action.
             missionCtrl.goReturn()
-            if (automatic) showRthDialog(latest, returnDialog(latest, false).create())
+            if (automatic) showRthDialog(latest, returnDialog(latest, false))
             else showTransientStatus("已发起返航请求，等待机载状态确认")
         }
 
@@ -1414,33 +1414,58 @@ class MainActivity : AppCompatActivity() {
             issue(true)
             return
         }
-        val dialog = returnDialog(decision, false)
-        if (decision.needsConfirmation) {
-            dialog.setPositiveButton("继续返航") { _, _ -> issue(false) }
-                .setNegativeButton("不返航") { _, _ -> OperationLogger.operation("取消返航") }
-        }
-        showRthDialog(decision, dialog.create())
+        showRthDialog(decision, returnDialog(decision, false) { issue(false) })
     }
 
-    // 仅共享显示内容。正式返航回调只在 handleReturnBudgetClick 内绑定。
-    private fun returnDialog(d: ReturnBudgetState.Decision, preview: Boolean): AlertDialog.Builder {
-        val title = when (d.kind) {
-            ReturnBudgetState.Kind.SUFFICIENT -> "预计电量充足"
-            ReturnBudgetState.Kind.INSUFFICIENT -> "预计电量不足以返航"
-            ReturnBudgetState.Kind.UNKNOWN -> "无法可靠估算电量"
-            ReturnBudgetState.Kind.PROTECTED -> "飞控低电量保护提示"
+    private fun returnDialog(
+        decision: ReturnBudgetState.Decision?,
+        preview: Boolean,
+        onConfirm: (() -> Unit)? = null
+    ): AlertDialog {
+        val content = decision?.let { ReturnDialogContent(it, preview) }
+        val view = layoutInflater.inflate(R.layout.dialog_return_budget, null)
+        val dialog = AlertDialog.Builder(this).setView(view).create()
+        val title = view.findViewById<TextView>(R.id.rthTitle)
+        title.text = content?.title ?: "【模拟】任务：返航中 · 航点 3/10"
+        androidx.core.view.ViewCompat.setAccessibilityPaneTitle(view, title.text)
+        if (content == null) {
+            view.findViewById<View>(R.id.rthMetrics).visibility = View.GONE
+            view.findViewById<View>(R.id.rthPreviewMessage).visibility = View.VISIBLE
+        } else {
+            view.findViewById<TextView>(R.id.rthProgress).text = content.progress
+            view.findViewById<TextView>(R.id.rthReturn).text = content.returnDistance
+            view.findViewById<TextView>(R.id.rthConsumed).text = content.consumed
+            view.findViewById<TextView>(R.id.rthNeeded).apply {
+                text = content.needed
+                if (content.highlightNeeded) setTextColor(0xFFFFB43E.toInt())
+            }
         }
-        val builder = AlertDialog.Builder(this)
-        val view = LayoutInflater.from(builder.context).inflate(R.layout.dialog_return_budget, null)
-        fun metres(mm: Long?) = mm?.let { String.format(Locale.CHINA, "%.1f m", it / 1000.0) } ?: "--"
-        view.findViewById<TextView>(R.id.rthProgress).text = metres(d.route?.progressMm)
-        view.findViewById<TextView>(R.id.rthReturn).text = metres(d.route?.returnMm)
-        view.findViewById<TextView>(R.id.rthConsumed).text = d.consumedPct?.let { "$it%" } ?: "--"
-        view.findViewById<TextView>(R.id.rthNeeded).text = d.neededPct?.let { "${it.toInt()}%" } ?: "--"
-        builder.setTitle(if (preview) "【模拟】$title" else title).setView(view)
-        return if (d.needsConfirmation && (!preview || d.kind != ReturnBudgetState.Kind.SUFFICIENT))
-            builder.setPositiveButton("继续返航", null).setNegativeButton("不返航", null)
-        else builder.setPositiveButton("知道了", null)
+        val accept = view.findViewById<Button>(R.id.rthAccept)
+        if (content?.confirm == true) {
+            accept.text = "继续返航"
+            view.findViewById<Button>(R.id.rthCancel).apply {
+                visibility = View.VISIBLE
+                setOnClickListener {
+                    if (!preview) OperationLogger.operation("取消返航")
+                    dialog.dismiss()
+                }
+            }
+        }
+        accept.setOnClickListener {
+            if (!dialog.isShowing) return@setOnClickListener
+            if (!preview && content?.confirm == true) onConfirm?.invoke()
+            dialog.dismiss()
+        }
+        dialog.setOnShowListener {
+            dialog.window?.apply {
+                setBackgroundDrawableResource(android.R.color.transparent)
+                decorView.setPadding(0, 0, 0, 0)
+                setDimAmount(0.18f)
+                val widthDp = minOf(296, resources.configuration.screenWidthDp - 24)
+                setLayout((widthDp * resources.displayMetrics.density).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+        }
+        return dialog
     }
 
     private fun canPreviewReturn(): Boolean = rthUiActive && rthDialog == null && runCatching {
@@ -1457,11 +1482,7 @@ class MainActivity : AppCompatActivity() {
         }
         previewDialog?.dismiss()
         val sample = preview.decision()
-        val dialog = if (sample != null) returnDialog(sample, true).create()
-            else AlertDialog.Builder(this)
-                .setTitle("【模拟】任务：返航中 · 航点 3/10")
-                .setMessage("仅演示返航状态，未发送飞行指令。")
-                .setPositiveButton("知道了", null).create()
+        val dialog = returnDialog(sample, true)
         previewDialog = dialog
         dialog.setOnDismissListener {
             if (previewDialog === dialog) {

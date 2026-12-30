@@ -1,68 +1,145 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:clipToPadding="false"
-    android:paddingStart="16dp"
-    android:paddingEnd="16dp"
-    android:paddingTop="12dp"
-    android:paddingBottom="8dp">
+    android:orientation="vertical"
+    android:background="@drawable/bg_rth_panel">
+
+    <TextView
+        android:id="@+id/rthTitle"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingStart="16dp"
+        android:paddingEnd="12dp"
+        android:paddingTop="11dp"
+        android:paddingBottom="10dp"
+        android:drawableStart="@drawable/ic_rth_warning"
+        android:drawablePadding="9dp"
+        android:gravity="center_vertical"
+        android:textSize="16sp"
+        android:textStyle="bold"
+        android:textColor="#F6FAFF" />
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1.5dp"
+        android:background="#359FF5" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:overScrollMode="ifContentScrolls">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="13dp">
+
+            <TextView
+                android:id="@+id/rthPreviewMessage"
+                style="@style/ReturnMetricLabel"
+                android:visibility="gone"
+                android:gravity="center"
+                android:text="仅演示返航状态，未发送飞行指令。" />
+
+            <LinearLayout
+                android:id="@+id/rthMetrics"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <LinearLayout style="@style/ReturnMetricRow">
+
+                    <LinearLayout style="@style/ReturnMetricCell">
+                        <ImageView
+                            style="@style/ReturnMetricIcon"
+                            android:src="@drawable/ic_rth_route" />
+                        <LinearLayout style="@style/ReturnMetricText">
+                            <TextView
+                                style="@style/ReturnMetricLabel"
+                                android:labelFor="@id/rthProgress"
+                                android:text="已飞路程" />
+                            <TextView
+                                android:id="@+id/rthProgress"
+                                style="@style/ReturnMetricValue" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <LinearLayout style="@style/ReturnMetricCell">
+                        <ImageView
+                            style="@style/ReturnMetricIcon"
+                            android:src="@drawable/ic_rth_battery" />
+                        <LinearLayout style="@style/ReturnMetricText">
+                            <TextView
+                                style="@style/ReturnMetricLabel"
+                                android:labelFor="@id/rthConsumed"
+                                android:text="消耗电量" />
+                            <TextView
+                                android:id="@+id/rthConsumed"
+                                style="@style/ReturnMetricValue" />
+                        </LinearLayout>
+                    </LinearLayout>
+                </LinearLayout>
+
+                <LinearLayout style="@style/ReturnMetricRow"
+                    android:layout_marginTop="11dp">
+
+                    <LinearLayout style="@style/ReturnMetricCell">
+                        <ImageView
+                            style="@style/ReturnMetricIcon"
+                            android:src="@drawable/ic_rth_navigation" />
+                        <LinearLayout style="@style/ReturnMetricText">
+                            <TextView
+                                style="@style/ReturnMetricLabel"
+                                android:labelFor="@id/rthReturn"
+                                android:text="返航路程" />
+                            <TextView
+                                android:id="@+id/rthReturn"
+                                style="@style/ReturnMetricValue" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <LinearLayout style="@style/ReturnMetricCell">
+                        <ImageView
+                            style="@style/ReturnMetricIcon"
+                            android:src="@drawable/ic_rth_charge" />
+                        <LinearLayout style="@style/ReturnMetricText">
+                            <TextView
+                                style="@style/ReturnMetricLabel"
+                                android:labelFor="@id/rthNeeded"
+                                android:text="所需电量" />
+                            <TextView
+                                android:id="@+id/rthNeeded"
+                                style="@style/ReturnMetricValue" />
+                        </LinearLayout>
+                    </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+    </ScrollView>
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="vertical">
+        android:orientation="horizontal"
+        android:baselineAligned="false"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="12dp">
 
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal">
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/rthCancel"
+            style="@style/ReturnAction"
+            android:layout_marginEnd="10dp"
+            android:text="不返航"
+            android:visibility="gone" />
 
-            <LinearLayout style="@style/ReturnMetricCell">
-                <TextView
-                    style="@style/ReturnMetricLabel"
-                    android:labelFor="@id/rthProgress"
-                    android:text="已飞路程" />
-                <TextView
-                    android:id="@+id/rthProgress"
-                    style="@style/ReturnMetricValue" />
-            </LinearLayout>
-
-            <LinearLayout style="@style/ReturnMetricCell">
-                <TextView
-                    style="@style/ReturnMetricLabel"
-                    android:labelFor="@id/rthConsumed"
-                    android:text="消耗电量" />
-                <TextView
-                    android:id="@+id/rthConsumed"
-                    style="@style/ReturnMetricValue" />
-            </LinearLayout>
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal">
-
-            <LinearLayout style="@style/ReturnMetricCell">
-                <TextView
-                    style="@style/ReturnMetricLabel"
-                    android:labelFor="@id/rthReturn"
-                    android:text="返航路程" />
-                <TextView
-                    android:id="@+id/rthReturn"
-                    style="@style/ReturnMetricValue" />
-            </LinearLayout>
-
-            <LinearLayout style="@style/ReturnMetricCell">
-                <TextView
-                    style="@style/ReturnMetricLabel"
-                    android:labelFor="@id/rthNeeded"
-                    android:text="所需电量" />
-                <TextView
-                    android:id="@+id/rthNeeded"
-                    style="@style/ReturnMetricValue" />
-            </LinearLayout>
-        </LinearLayout>
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/rthAccept"
+            style="@style/ReturnAction"
+            android:text="知道了"
+            android:textColor="#74DCFF" />
     </LinearLayout>
-</ScrollView>
+</LinearLayout>
