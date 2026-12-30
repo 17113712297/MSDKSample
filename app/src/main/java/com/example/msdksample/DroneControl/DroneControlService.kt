@@ -47,6 +47,8 @@ class DroneControlService : Service() {
         @Volatile
         var modeController: ModeController? = null
 
+        var onReturnPreview: ((ReturnPreview) -> Unit)? = null
+
         // ★ 新增：任务控制（暂停/继续/返航）控制器引用
         @Volatile
         var missionController: MissionController? = null
@@ -376,6 +378,11 @@ class DroneControlService : Service() {
 
             // ── 任务状态上报（机载状态机 → RC） ──────────────
             // 周期上报，无需 ACK；只用来驱动 UI 与按钮置灰
+            DroneCommProtocol.CMD_RETURN_PREVIEW -> {
+                val preview = ReturnPreview.parse(frame.payload) ?: return
+                mainHandler.post { onReturnPreview?.invoke(preview) }
+            }
+
             DroneCommProtocol.CMD_RETURN_BUDGET -> {
                 val payload=frame.payload.copyOf()
                 val receivedAt=SystemClock.elapsedRealtime()

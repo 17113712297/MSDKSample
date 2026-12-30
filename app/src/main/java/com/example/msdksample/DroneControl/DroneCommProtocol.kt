@@ -188,6 +188,7 @@ object DroneCommProtocol {
 // ═══════════════════════════════════════════════════════
     const val CMD_FILE_LIST_RESPONSE:   Byte = 0x90.toByte()  // 地图文件列表响应（旧格式，无分页）
     const val CMD_FILE_LIST_RESPONSE_WP: Byte = 0x91.toByte()  // 航线文件列表响应（旧格式，无分页）
+    const val CMD_RETURN_PREVIEW: Byte = 0x98.toByte() // display only
     const val CMD_RETURN_BUDGET: Byte = 0x97.toByte() // advisory on-board -> APP only
     const val CMD_OBSTACLE_NOTICE: Byte = 0x96.toByte() // on-board -> APP, display only
     const val CMD_SETTINGS_RESPONSE:     Byte = 0x92.toByte()  // 设置参数响应

@@ -108,6 +108,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnMissionResume: Button
     private lateinit var btnMissionReturn: Button
     private val missionCtrl = MissionController()
+    private var previewDialog: AlertDialog? = null
     private var rthDialog: AlertDialog? = null
     private var rthAudio: MediaPlayer? = null
     private var rthRequestAt=0L
@@ -219,6 +220,7 @@ class MainActivity : AppCompatActivity() {
     private val pollHandler = Handler(Looper.getMainLooper())
     private val pollRunnable = object : Runnable {
         override fun run() {
+            if (previewDialog != null && !canPreviewReturn()) previewDialog?.dismiss()
             pollVelocity()
             pollYawRate()
             pollGimbal()
@@ -530,6 +532,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         rthUiActive=true
+        DroneControlService.onReturnPreview = ::showReturnPreview
         obstacleNoticePopup.showWhileForeground()
         motorTemperatureMonitor?.start()
         // 从权限弹窗/后台回来时补一次视频源（权限确认晚于 Activity 创建的情况）
@@ -571,6 +574,8 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         rthUiActive=false
+        DroneControlService.onReturnPreview = null
+        previewDialog?.dismiss()
         rthAudio?.release()
         rthAudio=null
         rthSampleRequestAt=SystemClock.elapsedRealtime()
@@ -1414,37 +1419,87 @@ class MainActivity : AppCompatActivity() {
             // The original method and both existing controller gates remain the
             // only route to this operator-requested action.
             missionCtrl.goReturn()
-            if (automatic) showRthDialog(decision.kind, AlertDialog.Builder(this)
-                .setTitle("预计电量充足")
-                .setMessage(returnBudgetMessage(latest)+"\n已发起原返航请求，等待机载状态确认。")
-                .setPositiveButton("知道了",null).create())
+            if (automatic) showRthDialog(latest.kind, returnDialog(latest, false).create())
             else showTransientStatus("已发起返航请求，等待机载状态确认")
         }
 
         when (decision.kind) {
             ReturnBudgetState.Kind.SUFFICIENT -> issue(true)
-            ReturnBudgetState.Kind.PROTECTED -> showRthDialog(decision.kind, AlertDialog.Builder(this)
-                .setTitle("飞控低电量保护提示")
-                .setMessage("飞控已报告低电量保护，请按飞控提示处理。此弹窗不会覆盖飞控保护。\n"+returnBudgetMessage(decision))
-                .setPositiveButton("知道了",null).create())
+            ReturnBudgetState.Kind.PROTECTED -> showRthDialog(decision.kind, returnDialog(decision, false).create())
             ReturnBudgetState.Kind.INSUFFICIENT, ReturnBudgetState.Kind.UNKNOWN -> {
-                val title=if (decision.kind==ReturnBudgetState.Kind.INSUFFICIENT)
-                    "预计电量不足以返航" else "无法可靠估算电量"
-                showRthDialog(decision.kind, AlertDialog.Builder(this)
-                    .setTitle(title)
-                    .setMessage(returnBudgetMessage(decision)+"\n是否使用原返航功能？")
+                val dialog = returnDialog(decision, false)
                     .setPositiveButton("继续返航") { _, _ -> issue(false) }
                     .setNegativeButton("不返航") { _, _ -> OperationLogger.operation("取消返航") }
-                    .create())
+                showRthDialog(decision.kind, dialog.create())
             }
         }
+    }
+
+    // 仅共享显示内容。正式返航回调只在 handleReturnBudgetClick 内绑定。
+    private fun returnDialog(d: ReturnBudgetState.Decision, preview: Boolean): AlertDialog.Builder {
+        val title = when (d.kind) {
+            ReturnBudgetState.Kind.SUFFICIENT -> "预计电量充足"
+            ReturnBudgetState.Kind.INSUFFICIENT -> "预计电量不足以返航"
+            ReturnBudgetState.Kind.UNKNOWN -> "无法可靠估算电量"
+            ReturnBudgetState.Kind.PROTECTED -> "飞控低电量保护提示"
+        }
+        val details = returnBudgetMessage(d)
+        val message = when (d.kind) {
+            ReturnBudgetState.Kind.SUFFICIENT -> if (preview) details else "$details\n已发起原返航请求，等待机载状态确认。"
+            ReturnBudgetState.Kind.PROTECTED -> "飞控已报告低电量保护，请按飞控提示处理。此弹窗不会覆盖飞控保护。\n$details"
+            else -> "$details\n是否使用原返航功能？"
+        }
+        val builder = AlertDialog.Builder(this)
+            .setTitle(if (preview) "【模拟】$title" else title)
+            .setMessage(if (preview) "演示数据，所有按钮均不发送飞行指令。\n$message" else message)
+        return if (d.kind == ReturnBudgetState.Kind.UNKNOWN || d.kind == ReturnBudgetState.Kind.INSUFFICIENT)
+            builder.setPositiveButton("继续返航", null).setNegativeButton("不返航", null)
+        else builder.setPositiveButton("知道了", null)
+    }
+
+    private fun canPreviewReturn(): Boolean = rthUiActive && rthDialog == null && runCatching {
+        val km = KeyManager.getInstance()
+        km.getValue(KeyTools.createKey(FlightControllerKey.KeyConnection)) == true &&
+            ReturnPreview.allowed(km.getValue(KeyTools.createKey(FlightControllerKey.KeyIsFlying)),
+                km.getValue(KeyTools.createKey(FlightControllerKey.KeyAreMotorsOn)))
+    }.getOrDefault(false)
+
+    private fun showReturnPreview(preview: ReturnPreview) {
+        if (!canPreviewReturn()) {
+            Log.w(TAG, "忽略返航模拟：请确认飞控连接、飞机已落地、电机停转且没有正式返航弹窗")
+            return
+        }
+        previewDialog?.dismiss()
+        val sample = preview.decision()
+        val dialog = if (sample != null) returnDialog(sample, true).create()
+            else AlertDialog.Builder(this)
+                .setTitle("【模拟】任务：返航中 · 航点 3/10")
+                .setMessage("仅演示返航状态，未发送飞行指令。")
+                .setPositiveButton("知道了", null).create()
+        previewDialog = dialog
+        dialog.setOnDismissListener {
+            if (previewDialog === dialog) {
+                previewDialog = null
+                if (rthDialog == null) {
+                    rthAudio?.release()
+                    rthAudio = null
+                }
+            }
+        }
+        dialog.show()
+        playReturnAudio(sample?.kind)
     }
 
     private fun showRthDialog(kind: ReturnBudgetState.Kind, dialog: AlertDialog) {
         rthDialog=dialog
         dialog.setOnDismissListener { if (rthDialog===dialog) rthDialog=null }
         dialog.show()
+        playReturnAudio(kind)
+    }
+
+    private fun playReturnAudio(kind: ReturnBudgetState.Kind?) {
         val sound = when (kind) {
+            null -> R.raw.rth_preview_returning
             ReturnBudgetState.Kind.SUFFICIENT -> R.raw.rth_sufficient
             ReturnBudgetState.Kind.INSUFFICIENT -> R.raw.rth_insufficient
             ReturnBudgetState.Kind.UNKNOWN -> R.raw.rth_unknown
