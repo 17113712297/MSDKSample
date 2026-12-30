@@ -2,8 +2,8 @@ package com.example.msdksample
 
 /**
  * Advisory indoor route budget only. No motion method or SDK dependency.
- * Positive result requires same-flight baseline, fresh route and aircraft data,
- * known ordinary return geometry, and no observed flight-controller protection.
+ * Battery arithmetic is independent of distance. Only the one-click path
+ * requires a fresh, qualified route and the original flight checks.
  */
 class ReturnBudgetState {
     enum class Kind { SUFFICIENT, INSUFFICIENT, UNKNOWN, PROTECTED }
@@ -16,7 +16,12 @@ class ReturnBudgetState {
         val paused: Boolean get() = (flags and 8) != 0
     }
     data class Decision(val kind: Kind, val route: Route? = null, val currentPct: Int? = null,
-                        val startPct: Int? = null, val neededPct: Double? = null)
+                        val startPct: Int? = null, val canSendImmediately: Boolean = false) {
+        val consumedPct: Int? get() = if (startPct != null && currentPct != null && currentPct <= startPct)
+            startPct - currentPct else null
+        val neededPct: Double? get() = consumedPct?.let { it + 10.0 }
+        val needsConfirmation: Boolean get() = kind != Kind.PROTECTED && !canSendImmediately
+    }
     data class Guard(val epoch: Long, val mission: Int, val scope: Scope?)
 
     private var epoch = 0L
@@ -32,7 +37,7 @@ class ReturnBudgetState {
     private var protection = Protection.UNKNOWN
     private var protectionLatched = false
     private var preflight = false
-    private var seed: Int? = null
+    private var boundForReturn = false
     private var startPct: Int? = null
 
     fun invalidate() {
@@ -48,20 +53,27 @@ class ReturnBudgetState {
         landPct = null
         protection = Protection.UNKNOWN
         preflight = false
-        seed = null
+        boundForReturn = false
         startPct = null
         // Lost telemetry does not clear an observed protection; only explicit IDLE does.
     }
 
     fun observeMission(state: Int, now: Long) {
-        if (missionAt >= 0 && !fresh(missionAt,now)) invalidate()
+        if (missionAt >= 0 && !fresh(missionAt,now)) {
+            epoch++
+            boundForReturn = false
+            preflight = false
+        }
         if (mission != state) {
             epoch++
             if (state == 1) {
                 // Only an observed preflight phase may seed a later flight.
-                preflight = true; seed = null; startPct = null; scope = null; route = null; seq = 0L
+                preflight = true; boundForReturn = false; startPct = null; scope = null; route = null; seq = 0L
+            } else if (state == DroneCommProtocol.MissionState.DATA_COLLECTION) {
+                // 同一次飞行临时进入采集，保留起始读数，仍需人工确认返航。
+                preflight = false; boundForReturn = false
             } else if (state !in setOf(2,3,5)) {
-                preflight = false; seed = null; startPct = null
+                preflight = false; boundForReturn = false; startPct = null
                 scope = null; route = null; seq = 0L
             }
         }
@@ -77,14 +89,14 @@ class ReturnBudgetState {
         if (flightProtection == Protection.IDLE) protectionLatched = false
         val previous=batteryPct
         if (startPct != null && (pct == null || !fresh(batteryAt,now) || (previous != null && pct > previous+1))) {
-            startPct = null // don't silently restore a lost/inconsistent baseline in flight
+            boundForReturn = false
         }
         batteryPct = pct
         landPct = landing?.takeIf { it in 1..100 }
         protection = flightProtection
         batteryAt=now
-        if (preflight && seed == null && mission == 1 && fresh(missionAt,now) &&
-            pct != null && pct > 0) seed = pct
+        if (mission == 1 && startPct == null && fresh(missionAt,now) &&
+            pct != null && pct > 0) startPct = pct
     }
 
     fun receive(bytes: ByteArray, now: Long): Boolean {
@@ -98,10 +110,10 @@ class ReturnBudgetState {
         val n=s[4].toLongOrNull() ?: 0L
         if (n<=0 || flags !in 0..15) { route=null; return false }
         if (flags==0 && s[1]=="-") {
-            // Do not discard a just-observed preflight seed while waiting for a route.
-            if (scope!=null) {
-                epoch++; startPct=null; preflight=false; seed=null
-                scope=null; seq=0L
+            // A missing route revokes one-click eligibility, not the flight's battery sample.
+            if (scope!=null && route!=null) {
+                epoch++
+                boundForReturn=false
             }
             route=null; routeAt=now
             return true
@@ -114,19 +126,22 @@ class ReturnBudgetState {
         val ret=s[8].toLongOrNull() ?: -1L
         if (run<=0 || rev<=0 || total !in 0L..MAX_MM || progress !in 0L..total || ret !in 0L..MAX_MM ||
             ((flags and 2)==0 && (total!=0L || progress!=0L || ret!=0L)) ||
-            ((flags and 4)!=0 && (flags and 2)==0) || ((flags and 2)!=0 && total==0L)) {
+            ((flags and 4)!=0 && ((flags and 2)==0 || total==0L))) {
             route=null; return false
         }
         val nextScope=Scope(s[1],run,rev)
         if (scope==nextScope && n<=seq) return false
         if (scope!=null && !fresh(routeAt,now)) {
-            preflight=false; startPct=null; seed=null
+            preflight=false; boundForReturn=false
         }
         if (scope!=nextScope) {
-            val first=scope==null
-            val mayBind=first && preflight && mission in setOf(2,3,5) && fresh(missionAt,now) && fresh(batteryAt,now)
-            startPct=if (mayBind) seed else null
-            preflight=false; seed=null
+            val previous=scope
+            if (previous!=null && (previous.task!=nextScope.task || previous.run!=nextScope.run)) {
+                startPct=null
+            }
+            boundForReturn=previous==null && preflight && mission in setOf(2,3,5) &&
+                fresh(missionAt,now) && fresh(batteryAt,now) && startPct!=null
+            preflight=false
             scope=nextScope; epoch++
         }
         seq=n; routeAt=now
@@ -140,15 +155,15 @@ class ReturnBudgetState {
     fun estimate(now: Long): Decision {
         val r=route?.takeIf { fresh(routeAt,now) && (it.flags and 2)!=0 }
         val pct=batteryPct?.takeIf { fresh(batteryAt,now) }
-        val start=startPct
-        if (protectionLatched) return Decision(Kind.PROTECTED,r,pct,start)
-        val land=landPct
-        if (mission != 5 || !fresh(missionAt,now) || r==null || !r.qualified || !r.paused ||
-            pct==null || start==null || start-pct<2 || r.progressMm<1000L ||
-            land==null || protection!=Protection.IDLE) return Decision(Kind.UNKNOWN,r,pct,start)
-        // Fixed ten percentage points of reserve. Landing telemetry is only a validity check.
-        val needed=(start-pct+10).toDouble()
-        return Decision(if (pct>needed) Kind.SUFFICIENT else Kind.INSUFFICIENT,r,pct,start,needed)
+        val sample=Decision(Kind.UNKNOWN,r,pct,startPct)
+        if (protectionLatched) return sample.copy(kind=Kind.PROTECTED)
+        val needed=sample.neededPct ?: return sample
+        val sufficient=pct!=null && pct>needed
+        val direct=sufficient && boundForReturn && mission==5 && fresh(missionAt,now) &&
+            r!=null && r.qualified && r.paused && r.progressMm>=1000L &&
+            (sample.consumedPct ?: 0)>=2 && landPct!=null && protection==Protection.IDLE
+        return sample.copy(kind=if (sufficient) Kind.SUFFICIENT else Kind.INSUFFICIENT,
+            canSendImmediately=direct)
     }
 
     companion object {

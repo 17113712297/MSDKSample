@@ -11,6 +11,7 @@ import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.MotionEvent
@@ -1377,20 +1378,6 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) { record(null) }
     }
 
-    private fun returnBudgetMessage(d: ReturnBudgetState.Decision): String {
-        val details=mutableListOf<String>()
-        d.route?.let { r ->
-            details.add(String.format(Locale.CHINA,"执行航线总长 %.1f m · 航线进度 %.1f m · 未飞 %.1f m",r.totalMm/1000.0,r.progressMm/1000.0,r.remainingMm/1000.0))
-            if (r.qualified) details.add(String.format(Locale.CHINA,"预计逆航线返程 %.1f m",r.returnMm/1000.0))
-        }
-        if (d.startPct!=null) details.add("任务起始电量 ${d.startPct}%")
-        if (d.currentPct!=null) details.add("当前电量 ${d.currentPct}%")
-        if (d.neededPct!=null) {
-            details.add(String.format(Locale.CHINA,"预计所需含预留 %.0f%%",d.neededPct))
-        }
-        return details.joinToString("\n")
-    }
-
     private fun handleReturnBudgetClick() {
         if (!rthUiActive || !missionCtrl.canReturn) return
         if (rthDialog?.isShowing==true) return
@@ -1407,8 +1394,8 @@ class MainActivity : AppCompatActivity() {
             val connection=runCatching { KeyManager.getInstance().getValue(KeyTools.createKey(ProductKey.KeyConnection)) }.getOrNull()
             if (connection==false || (automatic && connection!=true) || !rthUiActive || !missionCtrl.canReturn || missionCtrl.state!=guard.mission ||
                 !budget.sameGuard(guard) || latest.kind==ReturnBudgetState.Kind.PROTECTED ||
-                (automatic && latest.kind!=ReturnBudgetState.Kind.SUFFICIENT) ||
-                (!automatic && decision.kind!=ReturnBudgetState.Kind.UNKNOWN && latest.kind==ReturnBudgetState.Kind.UNKNOWN)) {
+                (automatic && !latest.canSendImmediately) ||
+                (!automatic && decision.kind!=ReturnBudgetState.Kind.UNKNOWN && latest.kind!=decision.kind)) {
                 Toast.makeText(this,"任务、电量或数据已变化，请重新点击返航核查",Toast.LENGTH_LONG).show()
                 return
             }
@@ -1419,20 +1406,20 @@ class MainActivity : AppCompatActivity() {
             // The original method and both existing controller gates remain the
             // only route to this operator-requested action.
             missionCtrl.goReturn()
-            if (automatic) showRthDialog(latest.kind, returnDialog(latest, false).create())
+            if (automatic) showRthDialog(latest, returnDialog(latest, false).create())
             else showTransientStatus("已发起返航请求，等待机载状态确认")
         }
 
-        when (decision.kind) {
-            ReturnBudgetState.Kind.SUFFICIENT -> issue(true)
-            ReturnBudgetState.Kind.PROTECTED -> showRthDialog(decision.kind, returnDialog(decision, false).create())
-            ReturnBudgetState.Kind.INSUFFICIENT, ReturnBudgetState.Kind.UNKNOWN -> {
-                val dialog = returnDialog(decision, false)
-                    .setPositiveButton("继续返航") { _, _ -> issue(false) }
-                    .setNegativeButton("不返航") { _, _ -> OperationLogger.operation("取消返航") }
-                showRthDialog(decision.kind, dialog.create())
-            }
+        if (decision.canSendImmediately) {
+            issue(true)
+            return
         }
+        val dialog = returnDialog(decision, false)
+        if (decision.needsConfirmation) {
+            dialog.setPositiveButton("继续返航") { _, _ -> issue(false) }
+                .setNegativeButton("不返航") { _, _ -> OperationLogger.operation("取消返航") }
+        }
+        showRthDialog(decision, dialog.create())
     }
 
     // 仅共享显示内容。正式返航回调只在 handleReturnBudgetClick 内绑定。
@@ -1443,16 +1430,15 @@ class MainActivity : AppCompatActivity() {
             ReturnBudgetState.Kind.UNKNOWN -> "无法可靠估算电量"
             ReturnBudgetState.Kind.PROTECTED -> "飞控低电量保护提示"
         }
-        val details = returnBudgetMessage(d)
-        val message = when (d.kind) {
-            ReturnBudgetState.Kind.SUFFICIENT -> if (preview) details else "$details\n已发起原返航请求，等待机载状态确认。"
-            ReturnBudgetState.Kind.PROTECTED -> "飞控已报告低电量保护，请按飞控提示处理。此弹窗不会覆盖飞控保护。\n$details"
-            else -> "$details\n是否使用原返航功能？"
-        }
         val builder = AlertDialog.Builder(this)
-            .setTitle(if (preview) "【模拟】$title" else title)
-            .setMessage(if (preview) "演示数据，所有按钮均不发送飞行指令。\n$message" else message)
-        return if (d.kind == ReturnBudgetState.Kind.UNKNOWN || d.kind == ReturnBudgetState.Kind.INSUFFICIENT)
+        val view = LayoutInflater.from(builder.context).inflate(R.layout.dialog_return_budget, null)
+        fun metres(mm: Long?) = mm?.let { String.format(Locale.CHINA, "%.1f m", it / 1000.0) } ?: "--"
+        view.findViewById<TextView>(R.id.rthProgress).text = metres(d.route?.progressMm)
+        view.findViewById<TextView>(R.id.rthReturn).text = metres(d.route?.returnMm)
+        view.findViewById<TextView>(R.id.rthConsumed).text = d.consumedPct?.let { "$it%" } ?: "--"
+        view.findViewById<TextView>(R.id.rthNeeded).text = d.neededPct?.let { "${it.toInt()}%" } ?: "--"
+        builder.setTitle(if (preview) "【模拟】$title" else title).setView(view)
+        return if (d.needsConfirmation && (!preview || d.kind != ReturnBudgetState.Kind.SUFFICIENT))
             builder.setPositiveButton("继续返航", null).setNegativeButton("不返航", null)
         else builder.setPositiveButton("知道了", null)
     }
@@ -1490,17 +1476,17 @@ class MainActivity : AppCompatActivity() {
         playReturnAudio(sample?.kind)
     }
 
-    private fun showRthDialog(kind: ReturnBudgetState.Kind, dialog: AlertDialog) {
+    private fun showRthDialog(decision: ReturnBudgetState.Decision, dialog: AlertDialog) {
         rthDialog=dialog
         dialog.setOnDismissListener { if (rthDialog===dialog) rthDialog=null }
         dialog.show()
-        playReturnAudio(kind)
+        playReturnAudio(decision.kind, decision.needsConfirmation)
     }
 
-    private fun playReturnAudio(kind: ReturnBudgetState.Kind?) {
+    private fun playReturnAudio(kind: ReturnBudgetState.Kind?, confirm: Boolean = false) {
         val sound = when (kind) {
             null -> R.raw.rth_preview_returning
-            ReturnBudgetState.Kind.SUFFICIENT -> R.raw.rth_sufficient
+            ReturnBudgetState.Kind.SUFFICIENT -> if (confirm) R.raw.rth_sufficient_confirm else R.raw.rth_sufficient
             ReturnBudgetState.Kind.INSUFFICIENT -> R.raw.rth_insufficient
             ReturnBudgetState.Kind.UNKNOWN -> R.raw.rth_unknown
             ReturnBudgetState.Kind.PROTECTED -> R.raw.rth_protected

@@ -10,8 +10,8 @@ enum class ReturnPreview(val code: Int) {
         val route = ReturnBudgetState.Route(ReturnBudgetState.Scope("preview", 1, 1),
             1, 15, 100_000, 60_000, 60_000)
         return when (this) {
-            SUFFICIENT -> ReturnBudgetState.Decision(Kind.SUFFICIENT, route, 65, 80, 25.0)
-            INSUFFICIENT -> ReturnBudgetState.Decision(Kind.INSUFFICIENT, route, 40, 80, 50.0)
+            SUFFICIENT -> ReturnBudgetState.Decision(Kind.SUFFICIENT, route, 65, 80)
+            INSUFFICIENT -> ReturnBudgetState.Decision(Kind.INSUFFICIENT, route, 40, 80)
             UNKNOWN -> ReturnBudgetState.Decision(Kind.UNKNOWN, route, 60)
             PROTECTED -> ReturnBudgetState.Decision(Kind.PROTECTED, route, 15, 80)
             RETURNING -> null

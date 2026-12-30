@@ -38,7 +38,8 @@ class ReturnBudgetWireFixtureTest {
         assertEquals(ReturnBudgetState.Kind.SUFFICIENT,state.estimate(2002).kind)
         assertEquals(10000L,state.estimate(2002).route!!.remainingMm)
         accept(2,2200)
-        assertEquals(ReturnBudgetState.Kind.UNKNOWN,state.estimate(2201).kind)
+        assertEquals(ReturnBudgetState.Kind.SUFFICIENT,state.estimate(2201).kind)
+        assertNull(state.estimate(2201).route)
         accept(3,2400)
         assertNull(state.estimate(2401).route)
     }
